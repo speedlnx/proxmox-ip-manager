@@ -228,12 +228,44 @@ class MikrotikClient:
         return None
 
     @staticmethod
-    def _safe_api_remove(resource, item_id: str) -> None:
+    def _safe_api_remove(resource, item_id: str) -> bool:
         try:
             resource.remove(id=item_id)
+            return True
         except Exception as exc:
             if "no such item" not in str(exc).lower():
                 raise
+            return False
+
+    @staticmethod
+    def _safe_rest_delete(client: httpx.Client, url: str) -> bool:
+        resp = client.delete(url)
+        if resp.status_code == 404:
+            return False
+        resp.raise_for_status()
+        return True
+
+    @staticmethod
+    def _nat_matches_ip_and_comment(row: dict, public_ip: str) -> bool:
+        comment = str(row.get("comment") or "")
+        if "PVE-Manager" not in comment:
+            return False
+        return (
+            public_ip in comment
+            or str(row.get("dst-address") or "").split("/")[0] == public_ip
+            or str(row.get("to-addresses") or "").split("/")[0] == public_ip
+        )
+
+    @staticmethod
+    def _addr_matches_ip(row: dict, public_ip: str, prefix_length: int | None) -> bool:
+        addr = str(row.get("address") or "")
+        candidates = {public_ip, f"{public_ip}/32"}
+        if prefix_length:
+            candidates.add(f"{public_ip}/{prefix_length}")
+        if addr in candidates:
+            return True
+        comment = str(row.get("comment") or "")
+        return "PVE-Manager" in comment and addr.split("/")[0] == public_ip
 
     def remove_public_ip(
         self,
@@ -252,12 +284,36 @@ class MikrotikClient:
                 verify=self.verify_ssl,
                 timeout=20.0,
             ) as client:
-                if address_id:
-                    client.delete(f"{base}/ip/address/{address_id}")
-                if dstnat_id:
-                    client.delete(f"{base}/ip/firewall/nat/{dstnat_id}")
-                if srcnat_id:
-                    client.delete(f"{base}/ip/firewall/nat/{srcnat_id}")
+                addr_removed = (
+                    self._safe_rest_delete(client, f"{base}/ip/address/{address_id}")
+                    if address_id
+                    else False
+                )
+                if not addr_removed and public_ip:
+                    r_addr = client.get(f"{base}/ip/address")
+                    r_addr.raise_for_status()
+                    for row in r_addr.json():
+                        rid = row.get(".id")
+                        if rid and self._addr_matches_ip(row, public_ip, prefix_length):
+                            self._safe_rest_delete(client, f"{base}/ip/address/{rid}")
+
+                dst_removed = (
+                    self._safe_rest_delete(client, f"{base}/ip/firewall/nat/{dstnat_id}")
+                    if dstnat_id
+                    else False
+                )
+                src_removed = (
+                    self._safe_rest_delete(client, f"{base}/ip/firewall/nat/{srcnat_id}")
+                    if srcnat_id
+                    else False
+                )
+                if (not dst_removed or not src_removed) and public_ip:
+                    r_nat = client.get(f"{base}/ip/firewall/nat")
+                    r_nat.raise_for_status()
+                    for row in r_nat.json():
+                        rid = row.get(".id")
+                        if rid and self._nat_matches_ip_and_comment(row, public_ip):
+                            self._safe_rest_delete(client, f"{base}/ip/firewall/nat/{rid}")
             return
 
         pool = self._create_pool()
@@ -266,19 +322,19 @@ class MikrotikClient:
             ip_addr_res = api.get_resource("/ip/address")
             nat_res = api.get_resource("/ip/firewall/nat")
 
-            if address_id:
-                self._safe_api_remove(ip_addr_res, address_id)
-            elif public_ip:
-                candidates = {f"{public_ip}/32"}
-                if prefix_length:
-                    candidates.add(f"{public_ip}/{prefix_length}")
-                for addr_cand in candidates:
-                    for row in ip_addr_res.get(address=addr_cand):
-                        if row.get("id"):
-                            self._safe_api_remove(ip_addr_res, row["id"])
+            addr_removed = self._safe_api_remove(ip_addr_res, address_id) if address_id else False
+            if not addr_removed and public_ip:
+                for row in ip_addr_res.get():
+                    rid = row.get("id") or row.get(".id")
+                    if rid and self._addr_matches_ip(row, public_ip, prefix_length):
+                        self._safe_api_remove(ip_addr_res, rid)
 
-            for rule_id in (dstnat_id, srcnat_id):
-                if rule_id:
-                    self._safe_api_remove(nat_res, rule_id)
+            dst_removed = self._safe_api_remove(nat_res, dstnat_id) if dstnat_id else False
+            src_removed = self._safe_api_remove(nat_res, srcnat_id) if srcnat_id else False
+            if (not dst_removed or not src_removed) and public_ip:
+                for row in nat_res.get():
+                    rid = row.get("id") or row.get(".id")
+                    if rid and self._nat_matches_ip_and_comment(row, public_ip):
+                        self._safe_api_remove(nat_res, rid)
         finally:
             pool.disconnect()

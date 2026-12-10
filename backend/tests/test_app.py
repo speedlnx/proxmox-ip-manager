@@ -683,3 +683,90 @@ def test_mikrotik_remove_ignores_missing_item():
 
     with patch.object(mk, "_create_pool", return_value=mock_pool):
         mk.remove_public_ip("*A1", "*N1", "*N2", "203.0.113.2", 29)
+
+
+def test_mikrotik_remove_fallback_by_comment_api_and_rest():
+    import httpx
+    from app.schemas.schemas import IntegrationSettingsOut
+    from app.services.mikrotik_service import MikrotikClient
+
+    # 1. Binary API: IDs are stale -> falls back to comment/IP match
+    cfg_bin = IntegrationSettingsOut(
+        mikrotik_host="192.168.88.1",
+        mikrotik_username="admin",
+        mikrotik_password="secret",
+        mikrotik_use_rest=False,
+    )
+    mk_bin = MikrotikClient(cfg_bin)
+    mock_addr_res = MagicMock()
+    mock_addr_res.get.return_value = [
+        {"id": "*NEW_A", "address": "203.0.113.2/32", "comment": "PVE-Manager: vm1 (VMID 101)"},
+        {"id": "*OTHER_A", "address": "203.0.113.3/29", "comment": "PVE-Manager: vm2 (VMID 102)"},
+    ]
+
+    def addr_remove(id):
+        if id == "*STALE_A":
+            raise RuntimeError("no such item")
+
+    mock_addr_res.remove.side_effect = addr_remove
+
+    mock_nat_res = MagicMock()
+    mock_nat_res.get.return_value = [
+        {"id": "*NEW_D", "dst-address": "203.0.113.2", "comment": "PVE-Manager IN: vm1 (203.0.113.2 -> 10.0.0.2)"},
+        {"id": "*NEW_S", "to-addresses": "203.0.113.2", "comment": "PVE-Manager OUT: vm1 (10.0.0.2 -> 203.0.113.2)"},
+        {"id": "*KEEP", "dst-address": "203.0.113.3", "comment": "Manual rule"},
+    ]
+
+    def nat_remove(id):
+        if id in ("*STALE_D", "*STALE_S"):
+            raise RuntimeError("no such item")
+
+    mock_nat_res.remove.side_effect = nat_remove
+
+    mock_api = MagicMock()
+    mock_api.get_resource.side_effect = lambda path: mock_addr_res if path == "/ip/address" else mock_nat_res
+    mock_pool = MagicMock()
+    mock_pool.get_api.return_value = mock_api
+
+    with patch.object(mk_bin, "_create_pool", return_value=mock_pool):
+        mk_bin.remove_public_ip("*STALE_A", "*STALE_D", "*STALE_S", "203.0.113.2", 29)
+
+    mock_addr_res.remove.assert_any_call(id="*NEW_A")
+    mock_nat_res.remove.assert_any_call(id="*NEW_D")
+    mock_nat_res.remove.assert_any_call(id="*NEW_S")
+    assert all(c.kwargs.get("id") != "*KEEP" for c in mock_nat_res.remove.call_args_list)
+
+    # 2. REST API: IDs are None -> falls back to GET + comment match
+    cfg_rest = IntegrationSettingsOut(
+        mikrotik_host="192.168.88.1",
+        mikrotik_username="admin",
+        mikrotik_password="secret",
+        mikrotik_use_rest=True,
+        mikrotik_rest_url="https://192.168.88.1/rest",
+    )
+    mk_rest = MikrotikClient(cfg_rest)
+    mock_http = MagicMock()
+    mock_http.__enter__ = MagicMock(return_value=mock_http)
+    mock_http.__exit__ = MagicMock(return_value=None)
+    mock_http.get.side_effect = [
+        httpx.Response(
+            200,
+            json=[{".id": "*RA1", "address": "203.0.113.2/32", "comment": "PVE-Manager: vm1 (VMID 101)"}],
+            request=httpx.Request("GET", "https://x"),
+        ),
+        httpx.Response(
+            200,
+            json=[
+                {".id": "*RN1", "comment": "PVE-Manager IN: vm1 (203.0.113.2 -> 10.0.0.2)"},
+                {".id": "*RN2", "comment": "PVE-Manager OUT: vm1 (10.0.0.2 -> 203.0.113.2)"},
+            ],
+            request=httpx.Request("GET", "https://x"),
+        ),
+    ]
+    mock_http.delete.return_value = httpx.Response(204, request=httpx.Request("DELETE", "https://x"))
+    with patch("app.services.mikrotik_service.httpx.Client", return_value=mock_http):
+        mk_rest.remove_public_ip(None, None, None, "203.0.113.2", 29)
+    deleted_urls = [c.args[0] for c in mock_http.delete.call_args_list]
+    assert "https://192.168.88.1/rest/ip/address/*RA1" in deleted_urls
+    assert "https://192.168.88.1/rest/ip/firewall/nat/*RN1" in deleted_urls
+    assert "https://192.168.88.1/rest/ip/firewall/nat/*RN2" in deleted_urls
