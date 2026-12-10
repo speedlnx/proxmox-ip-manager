@@ -1,0 +1,11 @@
+services:
+  app:
+    build: .
+    container_name: proxmox-ip-manager
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      - DATABASE_URL=sqlite:////app/data/proxmox_manager.db
+    volumes:
+      - ./data:/app/data

@@ -1,0 +1,235 @@
+from dataclasses import dataclass
+import ssl
+import httpx
+import routeros_api
+
+from app.schemas.schemas import IntegrationSettingsOut
+
+
+@dataclass
+class MikrotikAssignmentResult:
+    address_id: str | None
+    dstnat_id: str | None
+    srcnat_id: str | None
+
+
+class MikrotikClient:
+    """Client for MikroTik RouterOS supporting both REST API (v7+) and binary API (8728/8729)."""
+
+    def __init__(self, cfg: IntegrationSettingsOut):
+        self.host = cfg.mikrotik_host.strip()
+        self.port = cfg.mikrotik_port
+        self.use_rest = cfg.mikrotik_use_rest
+        self.rest_url = cfg.mikrotik_rest_url.rstrip("/")
+        self.username = cfg.mikrotik_username.strip()
+        self.password = cfg.mikrotik_password
+        self.use_ssl = cfg.mikrotik_use_ssl
+        self.verify_ssl = cfg.mikrotik_verify_ssl
+        self.default_interface = cfg.mikrotik_default_interface or "ether1"
+
+    def validate_config(self) -> None:
+        if self.use_rest:
+            if not self.rest_url or not self.username:
+                raise ValueError("Configurazione MikroTik REST incompleta: imposta REST URL e Username.")
+        else:
+            if not self.host or not self.username:
+                raise ValueError("Configurazione MikroTik API incompleta: imposta Host e Username.")
+
+    def _rest_base(self) -> str:
+        if self.rest_url:
+            return self.rest_url
+        scheme = "https" if self.use_ssl else "http"
+        return f"{scheme}://{self.host}/rest"
+
+    def _create_pool(self) -> routeros_api.RouterOsApiPool:
+        ssl_context = None
+        if self.use_ssl and not self.verify_ssl:
+            ssl_context = ssl.create_default_context()
+            ssl_context.check_hostname = False
+            ssl_context.verify_mode = ssl.CERT_NONE
+        return routeros_api.RouterOsApiPool(
+            self.host,
+            username=self.username,
+            password=self.password,
+            port=self.port,
+            use_ssl=self.use_ssl,
+            ssl_verify=self.verify_ssl,
+            ssl_verify_hostname=self.verify_ssl,
+            ssl_context=ssl_context,
+            plaintext_login=True,
+        )
+
+    def test_connection(self) -> dict:
+        self.validate_config()
+        if self.use_rest:
+            with httpx.Client(
+                auth=(self.username, self.password),
+                verify=self.verify_ssl,
+                timeout=15.0,
+            ) as client:
+                resp = client.get(f"{self._rest_base()}/system/resource")
+                resp.raise_for_status()
+                return resp.json()
+
+        pool = self._create_pool()
+        try:
+            api = pool.get_api()
+            res = api.get_resource("/system/resource").get()
+            return res[0] if res else {}
+        finally:
+            pool.disconnect()
+
+    def configure_public_ip(
+        self,
+        public_ip: str,
+        prefix_length: int,
+        network: str,
+        interface: str,
+        private_ip: str,
+        vm_name: str,
+        vmid: int,
+    ) -> MikrotikAssignmentResult:
+        """
+        Configure public IP on MikroTik:
+        1) Add public IP to /ip/address with network from subnet configuration
+        2) Add two netmap rules in /ip/firewall/nat (dstnat inbound & srcnat outbound)
+        """
+        self.validate_config()
+        iface = interface or self.default_interface
+        addr_payload = {
+            "address": f"{public_ip}/{prefix_length}",
+            "network": network,
+            "interface": iface,
+            "comment": f"PVE-Manager: {vm_name} (VMID {vmid})",
+        }
+        dstnat_payload = {
+            "chain": "dstnat",
+            "dst-address": public_ip,
+            "action": "netmap",
+            "to-addresses": private_ip,
+            "comment": f"PVE-Manager IN: {vm_name} ({public_ip} -> {private_ip})",
+        }
+        srcnat_payload = {
+            "chain": "srcnat",
+            "src-address": private_ip,
+            "action": "netmap",
+            "to-addresses": public_ip,
+            "comment": f"PVE-Manager OUT: {vm_name} ({private_ip} -> {public_ip})",
+        }
+
+        if self.use_rest:
+            return self._configure_via_rest(addr_payload, dstnat_payload, srcnat_payload)
+        return self._configure_via_api(addr_payload, dstnat_payload, srcnat_payload)
+
+    def _configure_via_rest(
+        self, addr_payload: dict, dstnat_payload: dict, srcnat_payload: dict
+    ) -> MikrotikAssignmentResult:
+        base = self._rest_base()
+        with httpx.Client(
+            auth=(self.username, self.password),
+            verify=self.verify_ssl,
+            timeout=20.0,
+        ) as client:
+            r_addr = client.put(f"{base}/ip/address", json=addr_payload)
+            r_addr.raise_for_status()
+            addr_id = r_addr.json().get(".id")
+
+            try:
+                r_dst = client.put(f"{base}/ip/firewall/nat", json=dstnat_payload)
+                r_dst.raise_for_status()
+                dst_id = r_dst.json().get(".id")
+
+                r_src = client.put(f"{base}/ip/firewall/nat", json=srcnat_payload)
+                r_src.raise_for_status()
+                src_id = r_src.json().get(".id")
+            except Exception:
+                # Rollback partially created rules
+                if addr_id:
+                    client.delete(f"{base}/ip/address/{addr_id}")
+                raise
+
+            return MikrotikAssignmentResult(address_id=addr_id, dstnat_id=dst_id, srcnat_id=src_id)
+
+    def _configure_via_api(
+        self, addr_payload: dict, dstnat_payload: dict, srcnat_payload: dict
+    ) -> MikrotikAssignmentResult:
+        pool = self._create_pool()
+        try:
+            api = pool.get_api()
+            ip_addr_res = api.get_resource("/ip/address")
+            nat_res = api.get_resource("/ip/firewall/nat")
+
+            addr_id = self._extract_id(ip_addr_res.add(**addr_payload))
+            if not addr_id:
+                matches = ip_addr_res.get(address=addr_payload["address"])
+                addr_id = matches[0].get("id") if matches else None
+
+            dst_id = self._extract_id(nat_res.add(**dstnat_payload))
+            if not dst_id:
+                matches = nat_res.get(comment=dstnat_payload["comment"])
+                dst_id = matches[0].get("id") if matches else None
+
+            src_id = self._extract_id(nat_res.add(**srcnat_payload))
+            if not src_id:
+                matches = nat_res.get(comment=srcnat_payload["comment"])
+                src_id = matches[0].get("id") if matches else None
+
+            return MikrotikAssignmentResult(address_id=addr_id, dstnat_id=dst_id, srcnat_id=src_id)
+        finally:
+            pool.disconnect()
+
+    @staticmethod
+    def _extract_id(result) -> str | None:
+        if isinstance(result, dict):
+            return result.get("ret") or result.get(".id") or result.get("id")
+        if isinstance(result, list) and result:
+            first = result[0]
+            if isinstance(first, dict):
+                return first.get("ret") or first.get(".id") or first.get("id")
+        if isinstance(result, str):
+            return result
+        return None
+
+    def remove_public_ip(
+        self,
+        address_id: str | None,
+        dstnat_id: str | None,
+        srcnat_id: str | None,
+        public_ip: str | None = None,
+        prefix_length: int | None = None,
+    ) -> None:
+        """Remove /ip/address and both /ip/firewall/nat netmap rules from MikroTik."""
+        self.validate_config()
+        if self.use_rest:
+            base = self._rest_base()
+            with httpx.Client(
+                auth=(self.username, self.password),
+                verify=self.verify_ssl,
+                timeout=20.0,
+            ) as client:
+                if address_id:
+                    client.delete(f"{base}/ip/address/{address_id}")
+                if dstnat_id:
+                    client.delete(f"{base}/ip/firewall/nat/{dstnat_id}")
+                if srcnat_id:
+                    client.delete(f"{base}/ip/firewall/nat/{srcnat_id}")
+            return
+
+        pool = self._create_pool()
+        try:
+            api = pool.get_api()
+            ip_addr_res = api.get_resource("/ip/address")
+            nat_res = api.get_resource("/ip/firewall/nat")
+
+            if address_id:
+                ip_addr_res.remove(id=address_id)
+            elif public_ip and prefix_length:
+                for row in ip_addr_res.get(address=f"{public_ip}/{prefix_length}"):
+                    if row.get("id"):
+                        ip_addr_res.remove(id=row["id"])
+
+            for rule_id in (dstnat_id, srcnat_id):
+                if rule_id:
+                    nat_res.remove(id=rule_id)
+        finally:
+            pool.disconnect()

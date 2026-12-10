@@ -1,0 +1,18 @@
+# Environment & secrets
+.env
+*.db
+data/
+
+# Python
+backend/.venv/
+.venv/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+
+# OS
+.DS_Store

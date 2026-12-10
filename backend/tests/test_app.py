@@ -1,0 +1,322 @@
+import os
+from unittest.mock import AsyncMock, MagicMock, patch
+
+os.environ["DATABASE_URL"] = "sqlite:///./test_proxmox_manager.db"
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.database import Base, engine
+from app.main import app, seed_defaults
+from app.services.fattureincloud_service import FicClientInfo
+from app.services.mikrotik_service import MikrotikAssignmentResult
+from app.services.proxmox_service import ProxmoxVmInfo
+
+
+@pytest.fixture(autouse=True)
+def clean_db():
+    Base.metadata.drop_all(bind=engine)
+    Base.metadata.create_all(bind=engine)
+    seed_defaults()
+    yield
+    Base.metadata.drop_all(bind=engine)
+
+
+def test_full_lifecycle_proxmox_fic_ip_mikrotik_archive():
+    with TestClient(app) as client:
+        # 1. Create a public IP subnet (/29 -> 6 usable IPs)
+        res = client.post(
+            "/api/subnets",
+            json={
+                "name": "Classe Test /29",
+                "cidr": "203.0.113.0/29",
+                "gateway": "203.0.113.1",
+                "mikrotik_interface": "ether1-wan",
+                "exclude_network_broadcast": True,
+            },
+        )
+        assert res.status_code == 201, res.text
+        subnet = res.json()
+        assert subnet["network"] == "203.0.113.0"
+        assert subnet["prefix_length"] == 29
+        assert subnet["total_ips"] == 6
+        assert subnet["reserved_ips"] == 1  # gateway 203.0.113.1
+        assert subnet["available_ips"] == 5
+
+        avail = client.get("/api/ips/available").json()
+        assert len(avail) == 5
+        first_free_ip = avail[0]
+        assert first_free_ip["ip_address"] == "203.0.113.2"
+
+        # 2. Sync clients from Fatture in Cloud (mocked)
+        with patch(
+            "app.routers.clients.FattureInCloudClient.list_clients",
+            new=AsyncMock(
+                return_value=[
+                    FicClientInfo(
+                        fic_id=501,
+                        name="Acme Srl",
+                        vat_number="IT01234567890",
+                        email="info@acme.it",
+                        city="Milano",
+                    )
+                ]
+            ),
+        ):
+            c_sync = client.post("/api/clients/sync")
+            assert c_sync.status_code == 200
+            assert c_sync.json()["imported"] == 1
+
+        clients_list = client.get("/api/clients").json()
+        assert len(clients_list) == 1
+        acme_id = clients_list[0]["id"]
+
+        # 3. Sync VMs/LXCs from Proxmox (mocked)
+        pve_vms = [
+            ProxmoxVmInfo(
+                vmid=101,
+                node="pve1",
+                vm_type="qemu",
+                name="web-acme",
+                status="running",
+                cpu_cores=4,
+                memory_mb=4096,
+                disk_gb=80.0,
+                private_ip="10.10.20.101",
+            ),
+            ProxmoxVmInfo(
+                vmid=102,
+                node="pve1",
+                vm_type="lxc",
+                name="mail-internal",
+                status="running",
+                cpu_cores=2,
+                memory_mb=2048,
+                disk_gb=40.0,
+                private_ip=None,  # Proxmox didn't return IP
+            ),
+        ]
+        with patch(
+            "app.routers.vms.ProxmoxClient.list_vms_and_containers",
+            new=AsyncMock(return_value=pve_vms),
+        ):
+            v_sync = client.post("/api/vms/sync")
+            assert v_sync.status_code == 200
+            assert v_sync.json()["imported"] == 2
+
+        vms = client.get("/api/vms?archived=false").json()
+        assert len(vms) == 2
+        vm101 = next(v for v in vms if v["proxmox_vmid"] == 101)
+        vm102 = next(v for v in vms if v["proxmox_vmid"] == 102)
+        assert vm101["private_ip"] == "10.10.20.101"
+        assert vm102["private_ip"] is None
+
+        # 4. Update VM 101 (client + service type) and VM 102 (manual private IP + direct)
+        u1 = client.patch(
+            f"/api/vms/{vm101['id']}",
+            json={
+                "ownership_type": "client",
+                "client_id": acme_id,
+                "service_type": "Server web e mail",
+            },
+        )
+        assert u1.status_code == 200
+        assert u1.json()["client_name"] == "Acme Srl"
+        assert u1.json()["service_type"] == "Server web e mail"
+
+        u2 = client.patch(
+            f"/api/vms/{vm102['id']}",
+            json={
+                "ownership_type": "direct",
+                "service_type": "Mailserver",
+                "private_ip": "10.10.20.102",
+            },
+        )
+        assert u2.status_code == 200
+        assert u2.json()["private_ip"] == "10.10.20.102"
+
+        # 5. Assign public IP to VM 101 and verify MikroTik call
+        mock_cfg = MagicMock(
+            return_value=MikrotikAssignmentResult(
+                address_id="*A1", dstnat_id="*N1", srcnat_id="*N2"
+            )
+        )
+        with patch("app.routers.vms.MikrotikClient.configure_public_ip", mock_cfg):
+            a_res = client.post(
+                f"/api/vms/{vm101['id']}/assign-ip",
+                json={"public_ip_id": first_free_ip["id"], "apply_mikrotik": True},
+            )
+            assert a_res.status_code == 200, a_res.text
+            assert a_res.json()["public_ip_address"] == "203.0.113.2"
+            assert a_res.json()["mikrotik_synced"] is True
+            mock_cfg.assert_called_once_with(
+                public_ip="203.0.113.2",
+                prefix_length=29,
+                network="203.0.113.0",
+                interface="ether1-wan",
+                private_ip="10.10.20.101",
+                vm_name="web-acme",
+                vmid=101,
+            )
+
+        assert len(client.get("/api/ips/available").json()) == 4
+
+        # 6. Simulate VM 101 deleted on Proxmox -> sync archives it and releases IP + removes MikroTik rules
+        mock_rm = MagicMock()
+        with (
+            patch(
+                "app.routers.vms.ProxmoxClient.list_vms_and_containers",
+                new=AsyncMock(return_value=[pve_vms[1]]),
+            ),
+            patch("app.routers.vms.MikrotikClient.remove_public_ip", mock_rm),
+        ):
+            sync2 = client.post("/api/vms/sync")
+            assert sync2.status_code == 200
+            assert sync2.json()["archived"] == 1
+            assert sync2.json()["released_ips"] == 1
+            mock_rm.assert_called_once()
+
+        # Verify IP is back to available and VM 101 is in archive with historical IP
+        assert len(client.get("/api/ips/available").json()) == 5
+        archived = client.get("/api/vms?archived=true").json()
+        assert len(archived) == 1
+        assert archived[0]["name"] == "web-acme"
+        assert archived[0]["archived_public_ip"] == "203.0.113.2"
+        assert archived[0]["client_name"] == "Acme Srl"
+
+
+def test_fic_client_strips_bearer_and_diagnoses_vat_as_company_id():
+    import httpx
+    from app.schemas.schemas import IntegrationSettingsOut
+    from app.services.fattureincloud_service import FattureInCloudClient
+
+    cfg = IntegrationSettingsOut(
+        fic_access_token="Bearer a/test-token-123",
+        fic_company_id="01622310702",
+    )
+    fic = FattureInCloudClient(cfg)
+    assert fic.access_token == "a/test-token-123"
+
+    mock_client = MagicMock()
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=None)
+    mock_client.get = AsyncMock(
+        side_effect=[
+            httpx.Response(401, json={"error": {"message": "Unauthorized"}}),
+            httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "companies": [
+                            {"id": 19684, "name": "Test Srl", "vat_number": "01622310702"}
+                        ]
+                    }
+                },
+            ),
+        ]
+    )
+
+    with patch("app.services.fattureincloud_service.httpx.AsyncClient", return_value=mock_client):
+        with pytest.raises(ValueError) as exc_info:
+            import asyncio
+
+            asyncio.run(fic.test_connection())
+        assert "Partita IVA" in str(exc_info.value)
+        assert "19684" in str(exc_info.value)
+
+
+def test_fic_companies_endpoint():
+    with TestClient(app) as client:
+        with patch(
+            "app.routers.settings.FattureInCloudClient.list_companies",
+            new=AsyncMock(return_value=[{"id": 19684, "name": "Test Srl", "vat_number": "01622310702"}]),
+        ):
+            res = client.post("/api/settings/fic-companies", json={"fic_access_token": "a/tok"})
+            assert res.status_code == 200
+            assert res.json()["companies"] == [
+                {"id": 19684, "name": "Test Srl", "vat_number": "01622310702", "tax_code": None}
+            ]
+
+
+def test_backup_export_and_restore():
+    with TestClient(app) as client:
+        # Seed a subnet, client, service type, and settings
+        s_res = client.post(
+            "/api/subnets",
+            json={
+                "name": "Backup Net",
+                "cidr": "198.51.100.0/29",
+                "gateway": "198.51.100.1",
+                "mikrotik_interface": "ether1",
+                "exclude_network_broadcast": True,
+            },
+        )
+        assert s_res.status_code == 201
+        client.post("/api/service-types", json={"name": "Custom Backup Service"})
+        client.put(
+            "/api/settings",
+            json={
+                "proxmox_host": "pve.example.local",
+                "mikrotik_host": "mk.example.local",
+                "mikrotik_port": 8729,
+                "mikrotik_use_ssl": True,
+                "mikrotik_verify_ssl": False,
+            },
+        )
+
+        # Export full backup
+        exp = client.get("/api/backup/export")
+        assert exp.status_code == 200
+        backup = exp.json()
+        assert backup["version"] == 1
+        assert len(backup["data"]["ip_subnets"]) == 1
+        assert len(backup["data"]["public_ips"]) == 6
+        assert any(st["name"] == "Custom Backup Service" for st in backup["data"]["service_types"])
+
+        # Mutate state (delete subnet)
+        subnet_id = backup["data"]["ip_subnets"][0]["id"]
+        assert client.delete(f"/api/subnets/{subnet_id}").status_code == 204
+        assert client.get("/api/subnets").json() == []
+
+        # Restore backup
+        rst = client.post("/api/backup/restore", json=backup)
+        assert rst.status_code == 200
+        assert rst.json()["ok"] is True
+        assert rst.json()["restored"]["ip_subnets"] == 1
+        assert rst.json()["restored"]["public_ips"] == 6
+
+        # Verify restored data
+        subnets = client.get("/api/subnets").json()
+        assert len(subnets) == 1
+        assert subnets[0]["cidr"] == "198.51.100.0/29"
+        cfg = client.get("/api/settings").json()
+        assert cfg["mikrotik_use_ssl"] is True
+        assert cfg["mikrotik_verify_ssl"] is False
+        assert cfg["mikrotik_port"] == 8729
+
+
+def test_mikrotik_ssl_self_signed_context():
+    import ssl
+    from app.schemas.schemas import IntegrationSettingsOut
+    from app.services.mikrotik_service import MikrotikClient
+
+    cfg = IntegrationSettingsOut(
+        mikrotik_host="192.168.88.1",
+        mikrotik_port=8729,
+        mikrotik_username="admin",
+        mikrotik_password="secret",
+        mikrotik_use_ssl=True,
+        mikrotik_verify_ssl=False,
+    )
+    mk = MikrotikClient(cfg)
+    with patch("app.services.mikrotik_service.routeros_api.RouterOsApiPool") as mock_pool:
+        mk._create_pool()
+        mock_pool.assert_called_once()
+        kwargs = mock_pool.call_args.kwargs
+        assert kwargs["use_ssl"] is True
+        assert kwargs["ssl_verify"] is False
+        assert kwargs["ssl_verify_hostname"] is False
+        ctx = kwargs["ssl_context"]
+        assert ctx is not None
+        assert ctx.check_hostname is False
+        assert ctx.verify_mode == ssl.CERT_NONE
