@@ -57,10 +57,21 @@ export const api = {
       notes?: string | null;
     },
   ) => request<VirtualMachine>(`/api/vms/${vmId}`, { method: 'PATCH', body: JSON.stringify(body) }),
-  assignIp: (vmId: number, public_ip_id: number, apply_mikrotik = true) =>
+  assignIp: (
+    vmId: number,
+    public_ip_id: number,
+    apply_mikrotik = true,
+    mikrotik_address_mode: 'standard' | 'manual_network' = 'standard',
+    mikrotik_network?: string | null,
+  ) =>
     request<VirtualMachine>(`/api/vms/${vmId}/assign-ip`, {
       method: 'POST',
-      body: JSON.stringify({ public_ip_id, apply_mikrotik }),
+      body: JSON.stringify({
+        public_ip_id,
+        apply_mikrotik,
+        mikrotik_address_mode,
+        mikrotik_network: mikrotik_network || null,
+      }),
     }),
   unassignIp: (vmId: number, remove_from_mikrotik = true) =>
     request<VirtualMachine>(`/api/vms/${vmId}/unassign-ip`, {
@@ -72,6 +83,8 @@ export const api = {
     body: {
       new_public_ip_id: number;
       apply_mikrotik: boolean;
+      mikrotik_address_mode?: 'standard' | 'manual_network';
+      mikrotik_network?: string | null;
       update_cloudflare: boolean;
       cloudflare_record_ids?: string[];
     },

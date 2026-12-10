@@ -88,17 +88,28 @@ class MikrotikClient:
         private_ip: str,
         vm_name: str,
         vmid: int,
+        address_mode: str = "standard",
+        manual_network: str | None = None,
     ) -> MikrotikAssignmentResult:
         """
         Configure public IP on MikroTik:
-        1) Add public IP to /ip/address with network from subnet configuration
+        1) Add public IP to /ip/address (standard IP/mask + subnet network, or IP without mask + manual network)
         2) Add two netmap rules in /ip/firewall/nat (dstnat inbound & srcnat outbound)
         """
         self.validate_config()
         iface = interface or self.default_interface
+        if address_mode == "manual_network":
+            if not manual_network:
+                raise ValueError("Specifica l'IP di network manuale per MikroTik.")
+            addr_str = public_ip
+            net_str = manual_network
+        else:
+            addr_str = f"{public_ip}/{prefix_length}"
+            net_str = network
+
         addr_payload = {
-            "address": f"{public_ip}/{prefix_length}",
-            "network": network,
+            "address": addr_str,
+            "network": net_str,
             "interface": iface,
             "comment": f"PVE-Manager: {vm_name} (VMID {vmid})",
         }
@@ -223,10 +234,14 @@ class MikrotikClient:
 
             if address_id:
                 ip_addr_res.remove(id=address_id)
-            elif public_ip and prefix_length:
-                for row in ip_addr_res.get(address=f"{public_ip}/{prefix_length}"):
-                    if row.get("id"):
-                        ip_addr_res.remove(id=row["id"])
+            elif public_ip:
+                candidates = {f"{public_ip}/32"}
+                if prefix_length:
+                    candidates.add(f"{public_ip}/{prefix_length}")
+                for addr_cand in candidates:
+                    for row in ip_addr_res.get(address=addr_cand):
+                        if row.get("id"):
+                            ip_addr_res.remove(id=row["id"])
 
             for rule_id in (dstnat_id, srcnat_id):
                 if rule_id:

@@ -52,11 +52,15 @@ export const VmsTab: React.FC<VmsTabProps> = ({
   const [assignVm, setAssignVm] = useState<VirtualMachine | null>(null);
   const [selectedIpId, setSelectedIpId] = useState<string>('');
   const [applyMikrotik, setApplyMikrotik] = useState(true);
+  const [assignMtMode, setAssignMtMode] = useState<'standard' | 'manual_network'>('standard');
+  const [assignMtNetwork, setAssignMtNetwork] = useState('');
   const [assigning, setAssigning] = useState(false);
 
   const [changeVm, setChangeVm] = useState<VirtualMachine | null>(null);
   const [newIpId, setNewIpId] = useState<string>('');
   const [changeApplyMikrotik, setChangeApplyMikrotik] = useState(true);
+  const [changeMtMode, setChangeMtMode] = useState<'standard' | 'manual_network'>('standard');
+  const [changeMtNetwork, setChangeMtNetwork] = useState('');
   const [changeUpdateCf, setChangeUpdateCf] = useState(true);
   const [cfMatches, setCfMatches] = useState<CloudflareDnsRecord[]>([]);
   const [selectedCfIds, setSelectedCfIds] = useState<Record<string, boolean>>({});
@@ -139,6 +143,8 @@ export const VmsTab: React.FC<VmsTabProps> = ({
     setAssignVm(vm);
     setSelectedIpId(availableIps[0] ? String(availableIps[0].id) : '');
     setApplyMikrotik(true);
+    setAssignMtMode('standard');
+    setAssignMtNetwork('');
   };
 
   const handleAssignIp = async (e: React.FormEvent) => {
@@ -146,7 +152,13 @@ export const VmsTab: React.FC<VmsTabProps> = ({
     if (!assignVm || !selectedIpId) return;
     setAssigning(true);
     try {
-      await api.assignIp(assignVm.id, Number(selectedIpId), applyMikrotik);
+      await api.assignIp(
+        assignVm.id,
+        Number(selectedIpId),
+        applyMikrotik,
+        assignMtMode,
+        assignMtMode === 'manual_network' ? assignMtNetwork.trim() : null,
+      );
       setAssignVm(null);
       await onRefresh();
       onNotify(
@@ -177,6 +189,8 @@ export const VmsTab: React.FC<VmsTabProps> = ({
     setChangeVm(vm);
     setNewIpId(availableIps[0] ? String(availableIps[0].id) : '');
     setChangeApplyMikrotik(true);
+    setChangeMtMode('standard');
+    setChangeMtNetwork('');
     setChangeUpdateCf(true);
     setCfMatches([]);
     setSelectedCfIds({});
@@ -206,6 +220,8 @@ export const VmsTab: React.FC<VmsTabProps> = ({
       const res = await api.changeVmIp(changeVm.id, {
         new_public_ip_id: Number(newIpId),
         apply_mikrotik: changeApplyMikrotik,
+        mikrotik_address_mode: changeMtMode,
+        mikrotik_network: changeMtMode === 'manual_network' ? changeMtNetwork.trim() : null,
         update_cloudflare: changeUpdateCf && recordIds.length > 0,
         cloudflare_record_ids: recordIds,
       });
@@ -777,6 +793,43 @@ export const VmsTab: React.FC<VmsTabProps> = ({
               Applica configurazione automaticamente su MikroTik via API
             </label>
 
+            {applyMikrotik && (
+              <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-2.5 text-xs">
+                <div className="font-medium text-slate-300">Modalità /ip/address su MikroTik</div>
+                <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
+                  <input
+                    type="radio"
+                    name="assignMtMode"
+                    checked={assignMtMode === 'standard'}
+                    onChange={() => setAssignMtMode('standard')}
+                  />
+                  Standard (IP con netmask della subnet + network automatico)
+                </label>
+                <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
+                  <input
+                    type="radio"
+                    name="assignMtMode"
+                    checked={assignMtMode === 'manual_network'}
+                    onChange={() => setAssignMtMode('manual_network')}
+                  />
+                  Senza netmask + IP network manuale
+                </label>
+                {assignMtMode === 'manual_network' && (
+                  <div>
+                    <label className="block text-slate-400 mb-1">IP Network manuale</label>
+                    <input
+                      type="text"
+                      required
+                      value={assignMtNetwork}
+                      onChange={(e) => setAssignMtNetwork(e.target.value)}
+                      placeholder="es. 203.0.113.1"
+                      className="w-full px-3 py-1.5 bg-slate-900 border border-slate-700 rounded-lg font-mono text-slate-100"
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
@@ -838,6 +891,43 @@ export const VmsTab: React.FC<VmsTabProps> = ({
               />
               Aggiorna regole su MikroTik (rimuovi vecchio IP e configura nuovo)
             </label>
+
+            {changeApplyMikrotik && (
+              <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-2.5 text-xs">
+                <div className="font-medium text-slate-300">Modalità /ip/address su MikroTik</div>
+                <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
+                  <input
+                    type="radio"
+                    name="changeMtMode"
+                    checked={changeMtMode === 'standard'}
+                    onChange={() => setChangeMtMode('standard')}
+                  />
+                  Standard (IP con netmask della subnet + network automatico)
+                </label>
+                <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
+                  <input
+                    type="radio"
+                    name="changeMtMode"
+                    checked={changeMtMode === 'manual_network'}
+                    onChange={() => setChangeMtMode('manual_network')}
+                  />
+                  Senza netmask + IP network manuale
+                </label>
+                {changeMtMode === 'manual_network' && (
+                  <div>
+                    <label className="block text-slate-400 mb-1">IP Network manuale</label>
+                    <input
+                      type="text"
+                      required
+                      value={changeMtNetwork}
+                      onChange={(e) => setChangeMtNetwork(e.target.value)}
+                      placeholder="es. 203.0.113.1"
+                      className="w-full px-3 py-1.5 bg-slate-900 border border-slate-700 rounded-lg font-mono text-slate-100"
+                    />
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-2">
               <div className="flex items-center justify-between">

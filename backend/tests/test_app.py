@@ -157,6 +157,8 @@ def test_full_lifecycle_proxmox_fic_ip_mikrotik_archive():
                 private_ip="10.10.20.101",
                 vm_name="web-acme",
                 vmid=101,
+                address_mode="standard",
+                manual_network=None,
             )
 
         assert len(client.get("/api/ips/available").json()) == 4
@@ -437,3 +439,89 @@ def test_cloudflare_sync_change_ip_and_rollback():
         recs = client.get(f"/api/cloudflare/records?ip={ip1['ip_address']}").json()
         assert len(recs) == 1
         assert recs[0]["record_name"] == "app.example.it"
+
+
+def test_mikrotik_manual_network_mode_without_netmask():
+    from app.schemas.schemas import IntegrationSettingsOut
+    from app.services.mikrotik_service import MikrotikClient
+
+    cfg = IntegrationSettingsOut(
+        mikrotik_host="192.168.88.1",
+        mikrotik_username="admin",
+        mikrotik_password="secret",
+        mikrotik_use_rest=True,
+        mikrotik_rest_url="https://192.168.88.1/rest",
+    )
+    mk = MikrotikClient(cfg)
+    with patch.object(mk, "_configure_via_rest", return_value=MikrotikAssignmentResult("1", "2", "3")) as mock_rest:
+        mk.configure_public_ip(
+            public_ip="203.0.113.2",
+            prefix_length=29,
+            network="203.0.113.0",
+            interface="ether1",
+            private_ip="10.0.0.10",
+            vm_name="vm-manual",
+            vmid=301,
+            address_mode="manual_network",
+            manual_network="198.51.100.1",
+        )
+        addr_payload = mock_rest.call_args.args[0]
+        assert addr_payload["address"] == "203.0.113.2"
+        assert addr_payload["network"] == "198.51.100.1"
+
+    with TestClient(app) as client:
+        s_res = client.post(
+            "/api/subnets",
+            json={
+                "name": "Manual Net Test",
+                "cidr": "203.0.113.0/29",
+                "mikrotik_interface": "ether1",
+            },
+        )
+        assert s_res.status_code == 201
+        ip1 = client.get("/api/ips/available").json()[0]
+        with patch(
+            "app.routers.vms.ProxmoxClient.list_vms_and_containers",
+            new=AsyncMock(
+                return_value=[
+                    ProxmoxVmInfo(
+                        vmid=301,
+                        node="pve1",
+                        vm_type="qemu",
+                        name="vm-manual",
+                        status="running",
+                        private_ip="10.0.0.10",
+                    )
+                ]
+            ),
+        ):
+            assert client.post("/api/vms/sync").status_code == 200
+        vm_id = client.get("/api/vms?archived=false").json()[0]["id"]
+
+        bad = client.post(
+            f"/api/vms/{vm_id}/assign-ip",
+            json={
+                "public_ip_id": ip1["id"],
+                "apply_mikrotik": True,
+                "mikrotik_address_mode": "manual_network",
+                "mikrotik_network": "",
+            },
+        )
+        assert bad.status_code == 400
+
+        with patch(
+            "app.routers.vms.MikrotikClient.configure_public_ip",
+            return_value=MikrotikAssignmentResult("1", "2", "3"),
+        ) as mock_cfg:
+            ok = client.post(
+                f"/api/vms/{vm_id}/assign-ip",
+                json={
+                    "public_ip_id": ip1["id"],
+                    "apply_mikrotik": True,
+                    "mikrotik_address_mode": "manual_network",
+                    "mikrotik_network": "198.51.100.1",
+                },
+            )
+            assert ok.status_code == 200
+            assert mock_cfg.call_args.kwargs["address_mode"] == "manual_network"
+            assert mock_cfg.call_args.kwargs["manual_network"] == "198.51.100.1"

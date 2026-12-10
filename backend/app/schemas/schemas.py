@@ -138,11 +138,15 @@ class VirtualMachineUpdate(BaseModel):
 class AssignPublicIpRequest(BaseModel):
     public_ip_id: int
     apply_mikrotik: bool = True
+    mikrotik_address_mode: Literal["standard", "manual_network"] = "standard"
+    mikrotik_network: str | None = None
 
 
 class ChangePublicIpRequest(BaseModel):
     new_public_ip_id: int
     apply_mikrotik: bool = True
+    mikrotik_address_mode: Literal["standard", "manual_network"] = "standard"
+    mikrotik_network: str | None = None
     update_cloudflare: bool = False
     cloudflare_record_ids: list[str] | None = None
 

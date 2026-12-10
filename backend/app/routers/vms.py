@@ -270,8 +270,32 @@ def update_vm(vm_id: int, payload: VirtualMachineUpdate, db: Session = Depends(g
     return _to_vm_out(vm)
 
 
+def _validate_mikrotik_network(address_mode: str, mikrotik_network: str | None) -> str | None:
+    if address_mode != "manual_network":
+        return None
+    val = (mikrotik_network or "").strip()
+    if not val:
+        raise HTTPException(
+            status_code=400,
+            detail="Specifica l'indirizzo IP di network manuale per MikroTik.",
+        )
+    try:
+        ipaddress.IPv4Address(val)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Indirizzo IP network MikroTik non valido: {val}",
+        ) from exc
+    return val
+
+
 @router.post("/{vm_id}/assign-ip", response_model=VirtualMachineOut)
 def assign_public_ip(vm_id: int, payload: AssignPublicIpRequest, db: Session = Depends(get_db)):
+    manual_net = (
+        _validate_mikrotik_network(payload.mikrotik_address_mode, payload.mikrotik_network)
+        if payload.apply_mikrotik
+        else None
+    )
     vm = (
         db.query(VirtualMachine)
         .options(joinedload(VirtualMachine.client), joinedload(VirtualMachine.public_ip).joinedload(PublicIp.subnet))
@@ -322,6 +346,8 @@ def assign_public_ip(vm_id: int, payload: AssignPublicIpRequest, db: Session = D
                 private_ip=vm.private_ip,
                 vm_name=vm.name,
                 vmid=vm.proxmox_vmid,
+                address_mode=payload.mikrotik_address_mode,
+                manual_network=manual_net,
             )
             target_ip.mikrotik_address_id = mt_res.address_id
             target_ip.mikrotik_dstnat_id = mt_res.dstnat_id
@@ -408,6 +434,12 @@ async def change_public_ip(vm_id: int, payload: ChangePublicIpRequest, db: Sessi
     if not vm.public_ip:
         raise HTTPException(status_code=400, detail="Questa VM/LXC non ha un IP pubblico assegnato.")
 
+    manual_net = (
+        _validate_mikrotik_network(payload.mikrotik_address_mode, payload.mikrotik_network)
+        if payload.apply_mikrotik
+        else None
+    )
+
     old_ip_str = vm.public_ip.ip_address
     if vm.public_ip.id == payload.new_public_ip_id:
         raise HTTPException(status_code=400, detail="Seleziona un indirizzo IP diverso da quello attuale.")
@@ -442,6 +474,8 @@ async def change_public_ip(vm_id: int, payload: ChangePublicIpRequest, db: Sessi
                 private_ip=vm.private_ip,
                 vm_name=vm.name,
                 vmid=vm.proxmox_vmid,
+                address_mode=payload.mikrotik_address_mode,
+                manual_network=manual_net,
             )
             new_ip.mikrotik_address_id = mt_res.address_id
             new_ip.mikrotik_dstnat_id = mt_res.dstnat_id
