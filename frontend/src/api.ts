@@ -1,7 +1,9 @@
 import type {
   AuditLog,
   Client,
+  CloudflareDnsRecord,
   DashboardStats,
+  DnsChangeBatch,
   IntegrationSettings,
   IpSubnet,
   PublicIp,
@@ -65,6 +67,19 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ remove_from_mikrotik }),
     }),
+  changeVmIp: (
+    vmId: number,
+    body: {
+      new_public_ip_id: number;
+      apply_mikrotik: boolean;
+      update_cloudflare: boolean;
+      cloudflare_record_ids?: string[];
+    },
+  ) =>
+    request<{ vm: VirtualMachine; dns_batch: DnsChangeBatch | null; warnings: string[] }>(
+      `/api/vms/${vmId}/change-ip`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
   archiveVm: (vmId: number, reason: string, remove_from_mikrotik = true) =>
     request<VirtualMachine>(`/api/vms/${vmId}/archive`, {
       method: 'POST',
@@ -112,7 +127,21 @@ export const api = {
       { method: 'POST', body: JSON.stringify({ fic_access_token }) },
     ),
   testMikrotik: () => request<{ ok: boolean; info: unknown }>('/api/settings/test-mikrotik', { method: 'POST' }),
+  testCloudflare: () => request<{ ok: boolean; info: unknown }>('/api/settings/test-cloudflare', { method: 'POST' }),
   listAuditLogs: () => request<AuditLog[]>('/api/audit-logs'),
+
+  // Cloudflare DNS & Rollback
+  syncCloudflare: () =>
+    request<{ zones_count: number; records_count: number; matched_public_ips: number }>('/api/cloudflare/sync', {
+      method: 'POST',
+    }),
+  listCloudflareRecords: (ip?: string) => {
+    const qs = ip ? `?ip=${encodeURIComponent(ip)}` : '';
+    return request<CloudflareDnsRecord[]>(`/api/cloudflare/records${qs}`);
+  },
+  listCloudflareBatches: () => request<DnsChangeBatch[]>('/api/cloudflare/batches'),
+  rollbackDnsBatch: (batchId: number) =>
+    request<DnsChangeBatch>(`/api/cloudflare/batches/${batchId}/rollback`, { method: 'POST' }),
 
   // Backup & Restore
   exportBackup: () => request<unknown>('/api/backup/export'),

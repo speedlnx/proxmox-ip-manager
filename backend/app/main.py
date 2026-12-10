@@ -8,7 +8,7 @@ from fastapi.staticfiles import StaticFiles
 from app.config import settings
 from app.database import Base, SessionLocal, engine
 from app.models import ServiceType
-from app.routers import backup, clients, ip_pools, settings as settings_router, vms
+from app.routers import backup, clients, cloudflare, ip_pools, settings as settings_router, vms
 
 DEFAULT_SERVICE_TYPES = [
     ("Software cliente", "Applicativo gestionale o software dedicato al cliente"),
@@ -59,6 +59,7 @@ app.include_router(ip_pools.router)
 app.include_router(clients.router)
 app.include_router(settings_router.router)
 app.include_router(backup.router)
+app.include_router(cloudflare.router)
 
 
 @app.get("/api/health")

@@ -12,6 +12,7 @@ from app.schemas.schemas import (
     ServiceTypeCreate,
     ServiceTypeOut,
 )
+from app.services.cloudflare_service import CloudflareClient
 from app.services.fattureincloud_service import FattureInCloudClient
 from app.services.mikrotik_service import MikrotikClient
 from app.services.proxmox_service import ProxmoxClient
@@ -117,6 +118,16 @@ def test_mikrotik(db: Session = Depends(get_db)):
         return {"ok": True, "info": info}
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Connessione MikroTik fallita: {exc}") from exc
+
+
+@router.post("/settings/test-cloudflare")
+async def test_cloudflare(db: Session = Depends(get_db)):
+    cfg = get_runtime_settings(db)
+    try:
+        info = await CloudflareClient(cfg).test_connection()
+        return {"ok": True, "info": info}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Connessione Cloudflare fallita: {exc}") from exc
 
 
 @router.get("/service-types", response_model=list[ServiceTypeOut])

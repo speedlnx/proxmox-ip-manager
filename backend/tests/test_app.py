@@ -320,3 +320,120 @@ def test_mikrotik_ssl_self_signed_context():
         assert ctx is not None
         assert ctx.check_hostname is False
         assert ctx.verify_mode == ssl.CERT_NONE
+
+
+def test_cloudflare_sync_change_ip_and_rollback():
+    from app.services.cloudflare_service import CfDnsRecordInfo
+
+    with TestClient(app) as client:
+        # 1. Create subnet, sync 1 VM, assign first IP
+        s_res = client.post(
+            "/api/subnets",
+            json={
+                "name": "CF Test /29",
+                "cidr": "203.0.113.0/29",
+                "gateway": "203.0.113.1",
+                "mikrotik_interface": "ether1",
+                "exclude_network_broadcast": True,
+            },
+        )
+        assert s_res.status_code == 201
+        avail = client.get("/api/ips/available").json()
+        ip1, ip2 = avail[0], avail[1]
+
+        with patch(
+            "app.routers.vms.ProxmoxClient.list_vms_and_containers",
+            new=AsyncMock(
+                return_value=[
+                    ProxmoxVmInfo(
+                        vmid=201,
+                        node="pve1",
+                        vm_type="qemu",
+                        name="web-cf",
+                        status="running",
+                        private_ip="10.0.0.10",
+                    )
+                ]
+            ),
+        ):
+            assert client.post("/api/vms/sync").status_code == 200
+
+        vm_id = client.get("/api/vms?archived=false").json()[0]["id"]
+        assert (
+            client.post(
+                f"/api/vms/{vm_id}/assign-ip",
+                json={"public_ip_id": ip1["id"], "apply_mikrotik": False},
+            ).status_code
+            == 200
+        )
+
+        # 2. Sync Cloudflare records (mocked)
+        client.put("/api/settings", json={"cloudflare_api_token": "cf-test-token"})
+        with patch(
+            "app.routers.cloudflare.CloudflareClient.list_all_a_records",
+            new=AsyncMock(
+                return_value=(
+                    1,
+                    [
+                        CfDnsRecordInfo(
+                            zone_id="z1",
+                            zone_name="example.it",
+                            record_id="r1",
+                            record_name="app.example.it",
+                            record_type="A",
+                            content=ip1["ip_address"],
+                            proxied=True,
+                            ttl=1,
+                        )
+                    ],
+                )
+            ),
+        ):
+            sync_res = client.post("/api/cloudflare/sync")
+            assert sync_res.status_code == 200
+            assert sync_res.json()["matched_public_ips"] == 1
+
+        # Verify subnet IP includes matching cloudflare_records
+        subnets = client.get("/api/subnets").json()
+        matched_ip_row = next(x for x in subnets[0]["ips"] if x["ip_address"] == ip1["ip_address"])
+        assert len(matched_ip_row["cloudflare_records"]) == 1
+        assert matched_ip_row["cloudflare_records"][0]["record_name"] == "app.example.it"
+
+        # 3. Change IP + update Cloudflare DNS
+        with patch(
+            "app.routers.vms.CloudflareClient.update_dns_record_content",
+            new=AsyncMock(return_value={"id": "r1", "content": ip2["ip_address"]}),
+        ) as mock_patch:
+            chg_res = client.post(
+                f"/api/vms/{vm_id}/change-ip",
+                json={
+                    "new_public_ip_id": ip2["id"],
+                    "apply_mikrotik": False,
+                    "update_cloudflare": True,
+                    "cloudflare_record_ids": ["r1"],
+                },
+            )
+            assert chg_res.status_code == 200
+            body = chg_res.json()
+            assert body["vm"]["public_ip_address"] == ip2["ip_address"]
+            assert body["dns_batch"]["status"] == "applied"
+            assert body["dns_batch"]["items"][0]["new_content"] == ip2["ip_address"]
+            mock_patch.assert_awaited_once_with("z1", "r1", ip2["ip_address"])
+
+        # 4. Rollback DNS batch
+        batch_id = body["dns_batch"]["id"]
+        with patch(
+            "app.routers.cloudflare.CloudflareClient.update_dns_record_content",
+            new=AsyncMock(return_value={"id": "r1", "content": ip1["ip_address"]}),
+        ) as mock_rb:
+            rb_res = client.post(f"/api/cloudflare/batches/{batch_id}/rollback")
+            assert rb_res.status_code == 200
+            rb = rb_res.json()
+            assert rb["status"] == "rolled_back"
+            assert rb["items"][0]["status"] == "rolled_back"
+            mock_rb.assert_awaited_once_with("z1", "r1", ip1["ip_address"])
+
+        # Verify local cache reverted back to ip1
+        recs = client.get(f"/api/cloudflare/records?ip={ip1['ip_address']}").json()
+        assert len(recs) == 1
+        assert recs[0]["record_name"] == "app.example.it"

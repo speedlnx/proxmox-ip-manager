@@ -1,6 +1,9 @@
 from app.models.entities import (
     AuditLog,
     Client,
+    CloudflareDnsRecord,
+    DnsChangeBatch,
+    DnsChangeItem,
     IntegrationSetting,
     IpSubnet,
     PublicIp,
@@ -11,6 +14,9 @@ from app.models.entities import (
 __all__ = [
     "AuditLog",
     "Client",
+    "CloudflareDnsRecord",
+    "DnsChangeBatch",
+    "DnsChangeItem",
     "IntegrationSetting",
     "IpSubnet",
     "PublicIp",

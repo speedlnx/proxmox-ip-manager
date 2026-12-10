@@ -134,3 +134,53 @@ class AuditLog(Base):
     details: Mapped[str] = mapped_column(Text)
     status: Mapped[str] = mapped_column(String(32), default="success")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
+class CloudflareDnsRecord(Base):
+    __tablename__ = "cloudflare_dns_records"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    zone_id: Mapped[str] = mapped_column(String(64), index=True)
+    zone_name: Mapped[str] = mapped_column(String(255), index=True)
+    record_id: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    record_name: Mapped[str] = mapped_column(String(255), index=True)
+    record_type: Mapped[str] = mapped_column(String(16), default="A")
+    content: Mapped[str] = mapped_column(String(255), index=True)
+    proxied: Mapped[bool] = mapped_column(Boolean, default=False)
+    ttl: Mapped[int] = mapped_column(Integer, default=1)
+    synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class DnsChangeBatch(Base):
+    __tablename__ = "dns_change_batches"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    vm_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    vm_name: Mapped[str] = mapped_column(String(255))
+    old_ip: Mapped[str] = mapped_column(String(64))
+    new_ip: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(32), default="applied")  # applied | partial | rolled_back
+    rolled_back_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+    items: Mapped[list["DnsChangeItem"]] = relationship(
+        "DnsChangeItem", back_populates="batch", cascade="all, delete-orphan"
+    )
+
+
+class DnsChangeItem(Base):
+    __tablename__ = "dns_change_items"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    batch_id: Mapped[int] = mapped_column(ForeignKey("dns_change_batches.id", ondelete="CASCADE"), index=True)
+    zone_id: Mapped[str] = mapped_column(String(64))
+    zone_name: Mapped[str] = mapped_column(String(255))
+    record_id: Mapped[str] = mapped_column(String(64))
+    record_name: Mapped[str] = mapped_column(String(255))
+    record_type: Mapped[str] = mapped_column(String(16), default="A")
+    old_content: Mapped[str] = mapped_column(String(255))
+    new_content: Mapped[str] = mapped_column(String(255))
+    status: Mapped[str] = mapped_column(String(32), default="updated")  # updated | failed | rolled_back | rollback_failed
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    batch: Mapped[DnsChangeBatch] = relationship("DnsChangeBatch", back_populates="items")

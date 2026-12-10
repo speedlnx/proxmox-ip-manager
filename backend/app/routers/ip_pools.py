@@ -3,8 +3,9 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session, joinedload
 
 from app.database import get_db
-from app.models import IpSubnet, PublicIp
+from app.models import CloudflareDnsRecord, IpSubnet, PublicIp
 from app.schemas.schemas import (
+    CloudflareDnsRecordOut,
     IpSubnetCreate,
     IpSubnetOut,
     IpSubnetUpdate,
@@ -16,7 +17,9 @@ from app.services.settings_service import log_audit
 router = APIRouter(prefix="/api", tags=["IP Pools"])
 
 
-def _to_ip_out(ip: PublicIp) -> PublicIpOut:
+def _to_ip_out(
+    ip: PublicIp, cf_by_ip: dict[str, list[CloudflareDnsRecordOut]] | None = None
+) -> PublicIpOut:
     return PublicIpOut(
         id=ip.id,
         subnet_id=ip.subnet_id,
@@ -32,10 +35,13 @@ def _to_ip_out(ip: PublicIp) -> PublicIpOut:
         mikrotik_srcnat_id=ip.mikrotik_srcnat_id,
         mikrotik_synced=ip.mikrotik_synced,
         mikrotik_error=ip.mikrotik_error,
+        cloudflare_records=(cf_by_ip or {}).get(ip.ip_address, []),
     )
 
 
-def _to_subnet_out(subnet: IpSubnet) -> IpSubnetOut:
+def _to_subnet_out(
+    subnet: IpSubnet, cf_by_ip: dict[str, list[CloudflareDnsRecordOut]] | None = None
+) -> IpSubnetOut:
     ips_sorted = sorted(subnet.ips, key=lambda x: int(ipaddress.IPv4Address(x.ip_address)))
     total = len(ips_sorted)
     available = sum(1 for x in ips_sorted if x.status == "available")
@@ -55,7 +61,7 @@ def _to_subnet_out(subnet: IpSubnet) -> IpSubnetOut:
         available_ips=available,
         assigned_ips=assigned,
         reserved_ips=reserved,
-        ips=[_to_ip_out(x) for x in ips_sorted],
+        ips=[_to_ip_out(x, cf_by_ip) for x in ips_sorted],
     )
 
 
@@ -67,7 +73,15 @@ def list_subnets(db: Session = Depends(get_db)):
         .order_by(IpSubnet.id.asc())
         .all()
     )
-    return [_to_subnet_out(s) for s in subnets]
+    cf_records = (
+        db.query(CloudflareDnsRecord)
+        .order_by(CloudflareDnsRecord.zone_name.asc(), CloudflareDnsRecord.record_name.asc())
+        .all()
+    )
+    cf_by_ip: dict[str, list[CloudflareDnsRecordOut]] = {}
+    for rec in cf_records:
+        cf_by_ip.setdefault(rec.content, []).append(CloudflareDnsRecordOut.model_validate(rec))
+    return [_to_subnet_out(s, cf_by_ip) for s in subnets]
 
 
 @router.post("/subnets", response_model=IpSubnetOut, status_code=201)

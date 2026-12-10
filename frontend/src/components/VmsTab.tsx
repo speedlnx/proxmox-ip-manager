@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
 import {
   Archive,
+  ArrowLeftRight,
   CheckCircle2,
+  Cloud,
   Cpu,
   Edit3,
   Globe,
@@ -15,7 +17,7 @@ import {
   User,
 } from 'lucide-react';
 import { api } from '../api';
-import type { Client, PublicIp, ServiceType, VirtualMachine } from '../types';
+import type { Client, CloudflareDnsRecord, PublicIp, ServiceType, VirtualMachine } from '../types';
 
 interface VmsTabProps {
   vms: VirtualMachine[];
@@ -51,6 +53,14 @@ export const VmsTab: React.FC<VmsTabProps> = ({
   const [selectedIpId, setSelectedIpId] = useState<string>('');
   const [applyMikrotik, setApplyMikrotik] = useState(true);
   const [assigning, setAssigning] = useState(false);
+
+  const [changeVm, setChangeVm] = useState<VirtualMachine | null>(null);
+  const [newIpId, setNewIpId] = useState<string>('');
+  const [changeApplyMikrotik, setChangeApplyMikrotik] = useState(true);
+  const [changeUpdateCf, setChangeUpdateCf] = useState(true);
+  const [cfMatches, setCfMatches] = useState<CloudflareDnsRecord[]>([]);
+  const [selectedCfIds, setSelectedCfIds] = useState<Record<string, boolean>>({});
+  const [changingIp, setChangingIp] = useState(false);
 
   const filtered = vms.filter((vm) => {
     if (filterOwnership !== 'all' && vm.ownership_type !== filterOwnership) return false;
@@ -160,6 +170,59 @@ export const VmsTab: React.FC<VmsTabProps> = ({
       onNotify('success', `IP ${vm.public_ip_address} rilasciato e tornato disponibile.`);
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Errore rilascio IP');
+    }
+  };
+
+  const openChangeIp = async (vm: VirtualMachine) => {
+    setChangeVm(vm);
+    setNewIpId(availableIps[0] ? String(availableIps[0].id) : '');
+    setChangeApplyMikrotik(true);
+    setChangeUpdateCf(true);
+    setCfMatches([]);
+    setSelectedCfIds({});
+    if (vm.public_ip_address) {
+      try {
+        const recs = await api.listCloudflareRecords(vm.public_ip_address);
+        setCfMatches(recs);
+        const initial: Record<string, boolean> = {};
+        recs.forEach((r) => {
+          initial[r.record_id] = true;
+        });
+        setSelectedCfIds(initial);
+      } catch {
+        // ignore if Cloudflare not configured
+      }
+    }
+  };
+
+  const handleChangeIp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!changeVm || !newIpId) return;
+    setChangingIp(true);
+    try {
+      const recordIds = Object.entries(selectedCfIds)
+        .filter(([, checked]) => checked)
+        .map(([id]) => id);
+      const res = await api.changeVmIp(changeVm.id, {
+        new_public_ip_id: Number(newIpId),
+        apply_mikrotik: changeApplyMikrotik,
+        update_cloudflare: changeUpdateCf && recordIds.length > 0,
+        cloudflare_record_ids: recordIds,
+      });
+      setChangeVm(null);
+      await onRefresh();
+      if (res.warnings.length > 0) {
+        onNotify('error', `IP cambiato con avvisi Cloudflare: ${res.warnings.join('; ')}`);
+      } else {
+        const cfMsg = res.dns_batch
+          ? ` e ${res.dns_batch.items.length} record DNS Cloudflare aggiornati`
+          : '';
+        onNotify('success', `IP di ${changeVm.name} cambiato a ${res.vm.public_ip_address}${cfMsg}.`);
+      }
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Errore cambio IP');
+    } finally {
+      setChangingIp(false);
     }
   };
 
@@ -503,13 +566,22 @@ export const VmsTab: React.FC<VmsTabProps> = ({
                           <Edit3 className="w-4 h-4" />
                         </button>
                         {vm.public_ip_address && (
-                          <button
-                            onClick={() => handleUnassignIp(vm)}
-                            title="Rilascia IP pubblico e rimuovi da MikroTik"
-                            className="p-1.5 rounded-lg bg-slate-800 hover:bg-amber-600/30 text-amber-300 transition cursor-pointer"
-                          >
-                            <Link2Off className="w-4 h-4" />
-                          </button>
+                          <>
+                            <button
+                              onClick={() => openChangeIp(vm)}
+                              title="Cambia IP pubblico (e aggiorna DNS Cloudflare)"
+                              className="p-1.5 rounded-lg bg-slate-800 hover:bg-indigo-600/30 text-indigo-300 transition cursor-pointer"
+                            >
+                              <ArrowLeftRight className="w-4 h-4" />
+                            </button>
+                            <button
+                              onClick={() => handleUnassignIp(vm)}
+                              title="Rilascia IP pubblico e rimuovi da MikroTik"
+                              className="p-1.5 rounded-lg bg-slate-800 hover:bg-amber-600/30 text-amber-300 transition cursor-pointer"
+                            >
+                              <Link2Off className="w-4 h-4" />
+                            </button>
+                          </>
                         )}
                         <button
                           onClick={() => handleArchive(vm)}
@@ -719,6 +791,114 @@ export const VmsTab: React.FC<VmsTabProps> = ({
                 className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-sm font-medium cursor-pointer"
               >
                 {assigning ? 'Configurazione...' : 'Assegna IP'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal Cambia IP Pubblico + Cloudflare */}
+      {changeVm && (
+        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleChangeIp}
+            className="bg-slate-900 border border-slate-800 rounded-2xl max-w-lg w-full p-6 space-y-4 shadow-2xl"
+          >
+            <h3 className="text-lg font-semibold text-white">
+              Cambia IP Pubblico a {changeVm.name}
+            </h3>
+            <div className="text-xs text-slate-400">
+              IP attuale: <span className="font-mono text-emerald-300">{changeVm.public_ip_address}</span> → IP
+              privato: <span className="font-mono text-slate-200">{changeVm.private_ip || 'Non impostato'}</span>
+            </div>
+
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">Nuovo IP Pubblico disponibile</label>
+              <select
+                value={newIpId}
+                onChange={(e) => setNewIpId(e.target.value)}
+                required
+                className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm font-mono text-slate-100"
+              >
+                {availableIps.length === 0 && <option value="">Nessun IP disponibile</option>}
+                {availableIps.map((ip) => (
+                  <option key={ip.id} value={ip.id}>
+                    {ip.ip_address}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <label className="flex items-center gap-2 text-sm text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={changeApplyMikrotik}
+                onChange={(e) => setChangeApplyMikrotik(e.target.checked)}
+                className="rounded border-slate-700 bg-slate-950"
+              />
+              Aggiorna regole su MikroTik (rimuovi vecchio IP e configura nuovo)
+            </label>
+
+            <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-orange-300 flex items-center gap-1.5">
+                  <Cloud className="w-3.5 h-3.5" /> Record DNS Cloudflare su {changeVm.public_ip_address}
+                </span>
+                {cfMatches.length > 0 && (
+                  <label className="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={changeUpdateCf}
+                      onChange={(e) => setChangeUpdateCf(e.target.checked)}
+                    />
+                    Aggiorna selezionati
+                  </label>
+                )}
+              </div>
+              {cfMatches.length === 0 ? (
+                <p className="text-xs text-slate-500">
+                  Nessun record A Cloudflare trovato in cache per questo IP. (Esegui &quot;Verifica DNS Cloudflare&quot; in
+                  Pool IP Pubblici se necessario.)
+                </p>
+              ) : (
+                <div className="max-h-36 overflow-y-auto space-y-1">
+                  {cfMatches.map((rec) => (
+                    <label
+                      key={rec.record_id}
+                      className="flex items-center justify-between text-xs px-2 py-1 rounded bg-slate-900/80 cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2 font-mono text-slate-200">
+                        <input
+                          type="checkbox"
+                          disabled={!changeUpdateCf}
+                          checked={!!selectedCfIds[rec.record_id]}
+                          onChange={(e) =>
+                            setSelectedCfIds((prev) => ({ ...prev, [rec.record_id]: e.target.checked }))
+                          }
+                        />
+                        {rec.record_name}
+                      </span>
+                      <span className="text-slate-400">{rec.proxied ? 'Proxied' : 'DNS Only'}</span>
+                    </label>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setChangeVm(null)}
+                className="px-4 py-2 rounded-lg bg-slate-800 text-slate-300 text-sm cursor-pointer"
+              >
+                Annulla
+              </button>
+              <button
+                type="submit"
+                disabled={changingIp || !changeVm.private_ip || !newIpId}
+                className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-sm font-medium cursor-pointer"
+              >
+                {changingIp ? 'Cambio in corso...' : 'Conferma Cambio IP'}
               </button>
             </div>
           </form>

@@ -52,6 +52,7 @@ class PublicIpOut(BaseModel):
     mikrotik_srcnat_id: str | None = None
     mikrotik_synced: bool
     mikrotik_error: str | None = None
+    cloudflare_records: list["CloudflareDnsRecordOut"] = []
 
 
 class PublicIpUpdate(BaseModel):
@@ -139,6 +140,13 @@ class AssignPublicIpRequest(BaseModel):
     apply_mikrotik: bool = True
 
 
+class ChangePublicIpRequest(BaseModel):
+    new_public_ip_id: int
+    apply_mikrotik: bool = True
+    update_cloudflare: bool = False
+    cloudflare_record_ids: list[str] | None = None
+
+
 class UnassignPublicIpRequest(BaseModel):
     remove_from_mikrotik: bool = True
 
@@ -156,6 +164,8 @@ class IntegrationSettingsIn(BaseModel):
 
     fic_access_token: str = ""
     fic_company_id: str = ""
+
+    cloudflare_api_token: str = ""
 
     mikrotik_host: str = ""
     mikrotik_port: int = 8728
@@ -210,3 +220,60 @@ class DashboardStats(BaseModel):
     available_public_ips: int
     assigned_public_ips: int
     reserved_public_ips: int
+
+
+class CloudflareDnsRecordOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    zone_id: str
+    zone_name: str
+    record_id: str
+    record_name: str
+    record_type: str
+    content: str
+    proxied: bool
+    ttl: int
+    synced_at: datetime
+
+
+class DnsChangeItemOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    batch_id: int
+    zone_id: str
+    zone_name: str
+    record_id: str
+    record_name: str
+    record_type: str
+    old_content: str
+    new_content: str
+    status: str
+    error: str | None = None
+
+
+class DnsChangeBatchOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    vm_id: int | None = None
+    vm_name: str
+    old_ip: str
+    new_ip: str
+    status: str
+    rolled_back_at: datetime | None = None
+    created_at: datetime
+    items: list[DnsChangeItemOut] = []
+
+
+class ChangeIpResult(BaseModel):
+    vm: VirtualMachineOut
+    dns_batch: DnsChangeBatchOut | None = None
+    warnings: list[str] = []
+
+
+class CloudflareSyncResult(BaseModel):
+    zones_count: int = 0
+    records_count: int = 0
+    matched_public_ips: int = 0

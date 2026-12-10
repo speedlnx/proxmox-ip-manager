@@ -11,6 +11,7 @@ SETTING_KEYS = [
     "proxmox_verify_ssl",
     "fic_access_token",
     "fic_company_id",
+    "cloudflare_api_token",
     "mikrotik_host",
     "mikrotik_port",
     "mikrotik_use_rest",

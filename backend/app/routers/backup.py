@@ -9,6 +9,9 @@ from app.database import get_db
 from app.models import (
     AuditLog,
     Client,
+    CloudflareDnsRecord,
+    DnsChangeBatch,
+    DnsChangeItem,
     IntegrationSetting,
     IpSubnet,
     PublicIp,
@@ -44,6 +47,9 @@ class BackupData(BaseModel):
     virtual_machines: list[dict[str, Any]] = Field(default_factory=list)
     public_ips: list[dict[str, Any]] = Field(default_factory=list)
     audit_logs: list[dict[str, Any]] = Field(default_factory=list)
+    cloudflare_dns_records: list[dict[str, Any]] = Field(default_factory=list)
+    dns_change_batches: list[dict[str, Any]] = Field(default_factory=list)
+    dns_change_items: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class BackupPayload(BaseModel):
@@ -162,6 +168,50 @@ def export_backup(db: Session = Depends(get_db)):
                 }
                 for row in db.query(AuditLog).order_by(AuditLog.id.asc()).all()
             ],
+            "cloudflare_dns_records": [
+                {
+                    "id": row.id,
+                    "zone_id": row.zone_id,
+                    "zone_name": row.zone_name,
+                    "record_id": row.record_id,
+                    "record_name": row.record_name,
+                    "record_type": row.record_type,
+                    "content": row.content,
+                    "proxied": row.proxied,
+                    "ttl": row.ttl,
+                    "synced_at": _dt_to_iso(row.synced_at),
+                }
+                for row in db.query(CloudflareDnsRecord).order_by(CloudflareDnsRecord.id.asc()).all()
+            ],
+            "dns_change_batches": [
+                {
+                    "id": row.id,
+                    "vm_id": row.vm_id,
+                    "vm_name": row.vm_name,
+                    "old_ip": row.old_ip,
+                    "new_ip": row.new_ip,
+                    "status": row.status,
+                    "rolled_back_at": _dt_to_iso(row.rolled_back_at),
+                    "created_at": _dt_to_iso(row.created_at),
+                }
+                for row in db.query(DnsChangeBatch).order_by(DnsChangeBatch.id.asc()).all()
+            ],
+            "dns_change_items": [
+                {
+                    "id": row.id,
+                    "batch_id": row.batch_id,
+                    "zone_id": row.zone_id,
+                    "zone_name": row.zone_name,
+                    "record_id": row.record_id,
+                    "record_name": row.record_name,
+                    "record_type": row.record_type,
+                    "old_content": row.old_content,
+                    "new_content": row.new_content,
+                    "status": row.status,
+                    "error": row.error,
+                }
+                for row in db.query(DnsChangeItem).order_by(DnsChangeItem.id.asc()).all()
+            ],
         },
     }
     filename = f"proxmox-ip-manager-backup-{now.strftime('%Y%m%d-%H%M%S')}.json"
@@ -179,6 +229,9 @@ def restore_backup(payload: BackupPayload, db: Session = Depends(get_db)):
     data = payload.data
     try:
         # Delete in reverse foreign-key order
+        db.query(DnsChangeItem).delete()
+        db.query(DnsChangeBatch).delete()
+        db.query(CloudflareDnsRecord).delete()
         db.query(PublicIp).delete()
         db.query(VirtualMachine).delete()
         db.query(IpSubnet).delete()
@@ -297,6 +350,54 @@ def restore_backup(payload: BackupPayload, db: Session = Depends(get_db)):
                     details=row["details"],
                     status=row.get("status", "success"),
                     created_at=_iso_to_dt(row.get("created_at")) or datetime.now(timezone.utc),
+                )
+            )
+
+        for row in data.cloudflare_dns_records:
+            db.add(
+                CloudflareDnsRecord(
+                    id=row.get("id"),
+                    zone_id=row["zone_id"],
+                    zone_name=row["zone_name"],
+                    record_id=row["record_id"],
+                    record_name=row["record_name"],
+                    record_type=row.get("record_type", "A"),
+                    content=row["content"],
+                    proxied=bool(row.get("proxied", False)),
+                    ttl=int(row.get("ttl", 1)),
+                    synced_at=_iso_to_dt(row.get("synced_at")) or datetime.now(timezone.utc),
+                )
+            )
+
+        for row in data.dns_change_batches:
+            db.add(
+                DnsChangeBatch(
+                    id=row.get("id"),
+                    vm_id=row.get("vm_id"),
+                    vm_name=row["vm_name"],
+                    old_ip=row["old_ip"],
+                    new_ip=row["new_ip"],
+                    status=row.get("status", "applied"),
+                    rolled_back_at=_iso_to_dt(row.get("rolled_back_at")),
+                    created_at=_iso_to_dt(row.get("created_at")) or datetime.now(timezone.utc),
+                )
+            )
+        db.flush()
+
+        for row in data.dns_change_items:
+            db.add(
+                DnsChangeItem(
+                    id=row.get("id"),
+                    batch_id=row["batch_id"],
+                    zone_id=row["zone_id"],
+                    zone_name=row["zone_name"],
+                    record_id=row["record_id"],
+                    record_name=row["record_name"],
+                    record_type=row.get("record_type", "A"),
+                    old_content=row["old_content"],
+                    new_content=row["new_content"],
+                    status=row.get("status", "updated"),
+                    error=row.get("error"),
                 )
             )
 

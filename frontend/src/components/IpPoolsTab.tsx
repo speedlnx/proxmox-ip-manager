@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { ChevronDown, ChevronRight, Lock, Network, Plus, Trash2, Unlock } from 'lucide-react';
+import { ChevronDown, ChevronRight, Cloud, History, Lock, Network, Plus, RotateCcw, Trash2, Unlock } from 'lucide-react';
 import { api } from '../api';
-import type { IpSubnet, PublicIp } from '../types';
+import type { DnsChangeBatch, IpSubnet, PublicIp } from '../types';
 
 interface IpPoolsTabProps {
   subnets: IpSubnet[];
@@ -19,6 +19,10 @@ export const IpPoolsTab: React.FC<IpPoolsTabProps> = ({ subnets, onRefresh, onNo
   const [excludeNetBcast, setExcludeNetBcast] = useState(true);
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
+  const [syncingCf, setSyncingCf] = useState(false);
+  const [showDnsHistory, setShowDnsHistory] = useState(false);
+  const [batches, setBatches] = useState<DnsChangeBatch[]>([]);
+  const [rollingBackId, setRollingBackId] = useState<number | null>(null);
 
   const totalIps = subnets.reduce((acc, s) => acc + s.total_ips, 0);
   const availIps = subnets.reduce((acc, s) => acc + s.available_ips, 0);
@@ -76,6 +80,52 @@ export const IpPoolsTab: React.FC<IpPoolsTabProps> = ({ subnets, onRefresh, onNo
     }
   };
 
+  const handleSyncCloudflare = async () => {
+    setSyncingCf(true);
+    try {
+      const res = await api.syncCloudflare();
+      await onRefresh();
+      onNotify(
+        'success',
+        `Verifica Cloudflare completata: ${res.zones_count} domini, ${res.records_count} record A (${res.matched_public_ips} corrispondenti ai pool IP).`,
+      );
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Errore verifica Cloudflare');
+    } finally {
+      setSyncingCf(false);
+    }
+  };
+
+  const openDnsHistory = async () => {
+    setShowDnsHistory(true);
+    try {
+      const list = await api.listCloudflareBatches();
+      setBatches(list);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Errore caricamento storico DNS');
+    }
+  };
+
+  const handleRollbackBatch = async (batch: DnsChangeBatch) => {
+    if (!confirm(`Ripristinare i record DNS di "${batch.vm_name}" da ${batch.new_ip} a ${batch.old_ip}?`)) return;
+    setRollingBackId(batch.id);
+    try {
+      const updated = await api.rollbackDnsBatch(batch.id);
+      setBatches((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+      await onRefresh();
+      onNotify(
+        updated.status === 'rolled_back' ? 'success' : 'error',
+        updated.status === 'rolled_back'
+          ? `Rollback DNS completato (${batch.old_ip}).`
+          : 'Rollback parziale: alcuni record hanno dato errore.',
+      );
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Errore rollback DNS');
+    } finally {
+      setRollingBackId(null);
+    }
+  };
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-900/80 border border-slate-800 rounded-xl p-4">
@@ -94,12 +144,28 @@ export const IpPoolsTab: React.FC<IpPoolsTabProps> = ({ subnets, onRefresh, onNo
           </div>
         </div>
 
-        <button
-          onClick={() => setShowAdd(true)}
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium transition cursor-pointer"
-        >
-          <Plus className="w-4 h-4" /> Nuova Classe IP
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={openDnsHistory}
+            className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-sm font-medium transition cursor-pointer"
+          >
+            <History className="w-4 h-4 text-amber-400" /> Storico DNS / Rollback
+          </button>
+          <button
+            onClick={handleSyncCloudflare}
+            disabled={syncingCf}
+            className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-orange-600/20 hover:bg-orange-600/30 border border-orange-500/40 text-orange-300 text-sm font-medium transition cursor-pointer disabled:opacity-50"
+          >
+            <Cloud className={`w-4 h-4 ${syncingCf ? 'animate-pulse' : ''}`} />
+            {syncingCf ? 'Verifica Cloudflare...' : 'Verifica DNS Cloudflare'}
+          </button>
+          <button
+            onClick={() => setShowAdd(true)}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium transition cursor-pointer"
+          >
+            <Plus className="w-4 h-4" /> Nuova Classe IP
+          </button>
+        </div>
       </div>
 
       {subnets.length === 0 ? (
@@ -178,6 +244,7 @@ export const IpPoolsTab: React.FC<IpPoolsTabProps> = ({ subnets, onRefresh, onNo
                           <th className="px-4 py-2.5">Indirizzo IP</th>
                           <th className="px-4 py-2.5">Stato</th>
                           <th className="px-4 py-2.5">Macchina Assegnata</th>
+                          <th className="px-4 py-2.5">DNS Cloudflare (A)</th>
                           <th className="px-4 py-2.5">MikroTik IDs</th>
                           <th className="px-4 py-2.5 text-right">Azioni</th>
                         </tr>
@@ -209,6 +276,24 @@ export const IpPoolsTab: React.FC<IpPoolsTabProps> = ({ subnets, onRefresh, onNo
                                   {ip.assigned_vm_name}{' '}
                                   <span className="text-slate-500">(VMID {ip.assigned_vm_vmid})</span>
                                 </span>
+                              ) : (
+                                <span className="text-slate-600">-</span>
+                              )}
+                            </td>
+                            <td className="px-4 py-2.5">
+                              {ip.cloudflare_records && ip.cloudflare_records.length > 0 ? (
+                                <div className="flex flex-wrap gap-1">
+                                  {ip.cloudflare_records.map((rec) => (
+                                    <span
+                                      key={rec.record_id}
+                                      title={`Zona: ${rec.zone_name} • ${rec.proxied ? 'Proxied (Cloudflare)' : 'DNS Only'}`}
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-orange-500/10 border border-orange-500/30 text-orange-200 font-mono text-[11px]"
+                                    >
+                                      {rec.record_name}
+                                      {rec.proxied && <span className="text-orange-400">●</span>}
+                                    </span>
+                                  ))}
+                                </div>
                               ) : (
                                 <span className="text-slate-600">-</span>
                               )}
@@ -346,6 +431,94 @@ export const IpPoolsTab: React.FC<IpPoolsTabProps> = ({ subnets, onRefresh, onNo
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {showDnsHistory && (
+        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-2xl w-full p-6 space-y-4 shadow-2xl max-h-[85vh] flex flex-col">
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-semibold text-white flex items-center gap-2">
+                <History className="w-5 h-5 text-amber-400" /> Storico Cambi Record DNS &amp; Rollback
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowDnsHistory(false)}
+                className="px-3 py-1 rounded-lg bg-slate-800 text-slate-300 text-xs cursor-pointer"
+              >
+                Chiudi
+              </button>
+            </div>
+            <div className="overflow-y-auto space-y-3 pr-1">
+              {batches.length === 0 ? (
+                <p className="text-sm text-slate-400 py-8 text-center">
+                  Nessuna operazione di cambio record DNS registrata.
+                </p>
+              ) : (
+                batches.map((b) => (
+                  <div key={b.id} className="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-sm">
+                        <span className="font-semibold text-white">{b.vm_name}</span>{' '}
+                        <span className="font-mono text-xs text-slate-400">
+                          {b.old_ip} → {b.new_ip}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`text-xs px-2 py-0.5 rounded-full border ${
+                            b.status === 'rolled_back'
+                              ? 'bg-slate-800 text-slate-400 border-slate-700'
+                              : b.status === 'partial'
+                                ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                                : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                          }`}
+                        >
+                          {b.status === 'rolled_back'
+                            ? 'Annullato (Rollback)'
+                            : b.status === 'partial'
+                              ? 'Parziale'
+                              : 'Applicato'}
+                        </span>
+                        {b.status !== 'rolled_back' && (
+                          <button
+                            type="button"
+                            onClick={() => handleRollbackBatch(b)}
+                            disabled={rollingBackId === b.id}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-amber-600/20 hover:bg-amber-600/30 border border-amber-500/40 text-amber-300 text-xs cursor-pointer disabled:opacity-50"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            {rollingBackId === b.id ? 'Rollback...' : 'Rollback DNS'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      {new Date(b.created_at).toLocaleString('it-IT')}
+                      {b.rolled_back_at && ` • Rollback: ${new Date(b.rolled_back_at).toLocaleString('it-IT')}`}
+                    </div>
+                    <div className="space-y-1 pt-1">
+                      {b.items.map((it) => (
+                        <div
+                          key={it.id}
+                          className="flex items-center justify-between text-xs bg-slate-900/70 px-2.5 py-1.5 rounded border border-slate-800/80"
+                        >
+                          <span className="font-mono text-slate-200">{it.record_name}</span>
+                          <span className="text-slate-400">
+                            {it.status === 'rolled_back'
+                              ? `Ripristinato (${it.old_content})`
+                              : it.status === 'updated'
+                                ? `Aggiornato (${it.new_content})`
+                                : `Errore: ${it.error || 'fallito'}`}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
         </div>
       )}
     </div>

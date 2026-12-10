@@ -57,6 +57,7 @@ export interface PublicIp {
   mikrotik_srcnat_id: string | null;
   mikrotik_synced: boolean;
   mikrotik_error: string | null;
+  cloudflare_records?: CloudflareDnsRecord[];
 }
 
 export interface IpSubnet {
@@ -104,6 +105,7 @@ export interface IntegrationSettings {
   proxmox_verify_ssl: boolean;
   fic_access_token: string;
   fic_company_id: string;
+  cloudflare_api_token: string;
   mikrotik_host: string;
   mikrotik_port: number;
   mikrotik_use_rest: boolean;
@@ -123,4 +125,43 @@ export interface AuditLog {
   details: string;
   status: string;
   created_at: string;
+}
+
+export interface CloudflareDnsRecord {
+  id: number;
+  zone_id: string;
+  zone_name: string;
+  record_id: string;
+  record_name: string;
+  record_type: string;
+  content: string;
+  proxied: boolean;
+  ttl: number;
+  synced_at: string;
+}
+
+export interface DnsChangeItem {
+  id: number;
+  batch_id: number;
+  zone_id: string;
+  zone_name: string;
+  record_id: string;
+  record_name: string;
+  record_type: string;
+  old_content: string;
+  new_content: string;
+  status: 'updated' | 'failed' | 'rolled_back' | 'rollback_failed';
+  error: string | null;
+}
+
+export interface DnsChangeBatch {
+  id: number;
+  vm_id: number | null;
+  vm_name: string;
+  old_ip: string;
+  new_ip: string;
+  status: 'applied' | 'partial' | 'rolled_back';
+  rolled_back_at: string | null;
+  created_at: string;
+  items: DnsChangeItem[];
 }

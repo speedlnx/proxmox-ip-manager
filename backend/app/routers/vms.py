@@ -5,15 +5,18 @@ from sqlalchemy import or_
 from sqlalchemy.orm import Session, joinedload
 
 from app.database import get_db
-from app.models import Client, PublicIp, VirtualMachine
+from app.models import Client, CloudflareDnsRecord, DnsChangeBatch, DnsChangeItem, PublicIp, VirtualMachine
 from app.schemas.schemas import (
     ArchiveVmRequest,
     AssignPublicIpRequest,
+    ChangeIpResult,
+    ChangePublicIpRequest,
     SyncResult,
     UnassignPublicIpRequest,
     VirtualMachineOut,
     VirtualMachineUpdate,
 )
+from app.services.cloudflare_service import CloudflareClient
 from app.services.mikrotik_service import MikrotikClient
 from app.services.proxmox_service import ProxmoxClient
 from app.services.settings_service import get_runtime_settings, log_audit
@@ -383,6 +386,162 @@ def unassign_public_ip(vm_id: int, payload: UnassignPublicIpRequest, db: Session
         str(vm.id),
     )
     return _to_vm_out(vm)
+
+
+@router.post("/{vm_id}/change-ip", response_model=ChangeIpResult)
+async def change_public_ip(vm_id: int, payload: ChangePublicIpRequest, db: Session = Depends(get_db)):
+    vm = (
+        db.query(VirtualMachine)
+        .options(joinedload(VirtualMachine.client), joinedload(VirtualMachine.public_ip).joinedload(PublicIp.subnet))
+        .filter(VirtualMachine.id == vm_id)
+        .first()
+    )
+    if not vm:
+        raise HTTPException(status_code=404, detail="VM/LXC non trovata")
+    if vm.is_archived:
+        raise HTTPException(status_code=400, detail="Impossibile cambiare IP a una macchina archiviata")
+    if not vm.private_ip:
+        raise HTTPException(
+            status_code=400,
+            detail="Specifica prima l'indirizzo IP privato della VM/LXC.",
+        )
+    if not vm.public_ip:
+        raise HTTPException(status_code=400, detail="Questa VM/LXC non ha un IP pubblico assegnato.")
+
+    old_ip_str = vm.public_ip.ip_address
+    if vm.public_ip.id == payload.new_public_ip_id:
+        raise HTTPException(status_code=400, detail="Seleziona un indirizzo IP diverso da quello attuale.")
+
+    new_ip = (
+        db.query(PublicIp)
+        .options(joinedload(PublicIp.subnet))
+        .filter(PublicIp.id == payload.new_public_ip_id)
+        .first()
+    )
+    if not new_ip:
+        raise HTTPException(status_code=404, detail="Nuovo indirizzo IP pubblico non trovato")
+    if new_ip.status != "available" or new_ip.assigned_vm_id is not None:
+        raise HTTPException(status_code=400, detail=f"L'IP {new_ip.ip_address} non è disponibile")
+
+    cfg = get_runtime_settings(db)
+    warnings: list[str] = []
+
+    if payload.apply_mikrotik:
+        mt = MikrotikClient(cfg)
+        try:
+            _release_vm_public_ip(db, vm, remove_from_mikrotik=True)
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Errore rimozione vecchio IP su MikroTik: {exc}") from exc
+
+        try:
+            mt_res = mt.configure_public_ip(
+                public_ip=new_ip.ip_address,
+                prefix_length=new_ip.subnet.prefix_length,
+                network=new_ip.subnet.network,
+                interface=new_ip.subnet.mikrotik_interface,
+                private_ip=vm.private_ip,
+                vm_name=vm.name,
+                vmid=vm.proxmox_vmid,
+            )
+            new_ip.mikrotik_address_id = mt_res.address_id
+            new_ip.mikrotik_dstnat_id = mt_res.dstnat_id
+            new_ip.mikrotik_srcnat_id = mt_res.srcnat_id
+            new_ip.mikrotik_synced = True
+            new_ip.mikrotik_error = None
+        except Exception as exc:
+            db.rollback()
+            raise HTTPException(status_code=502, detail=f"Errore configurazione nuovo IP su MikroTik: {exc}") from exc
+    else:
+        _release_vm_public_ip(db, vm, remove_from_mikrotik=False)
+        new_ip.mikrotik_synced = False
+        new_ip.mikrotik_error = "Configurazione MikroTik saltata su richiesta"
+
+    new_ip.assigned_vm_id = vm.id
+    new_ip.assigned_at = datetime.now(timezone.utc)
+    new_ip.status = "assigned"
+    db.flush()
+
+    batch: DnsChangeBatch | None = None
+    if payload.update_cloudflare:
+        cf_query = db.query(CloudflareDnsRecord).filter(CloudflareDnsRecord.content == old_ip_str)
+        if payload.cloudflare_record_ids is not None:
+            if not payload.cloudflare_record_ids:
+                cf_records = []
+            else:
+                cf_records = cf_query.filter(CloudflareDnsRecord.record_id.in_(payload.cloudflare_record_ids)).all()
+        else:
+            cf_records = cf_query.all()
+
+        if cf_records:
+            cf = CloudflareClient(cfg)
+            try:
+                cf.validate_config()
+            except ValueError as exc:
+                warnings.append(f"Aggiornamento Cloudflare saltato: {exc}")
+            else:
+                batch = DnsChangeBatch(
+                    vm_id=vm.id,
+                    vm_name=vm.name,
+                    old_ip=old_ip_str,
+                    new_ip=new_ip.ip_address,
+                    status="applied",
+                )
+                db.add(batch)
+                db.flush()
+
+                any_failed = False
+                for rec in cf_records:
+                    try:
+                        await cf.update_dns_record_content(rec.zone_id, rec.record_id, new_ip.ip_address)
+                        rec.content = new_ip.ip_address
+                        db.add(
+                            DnsChangeItem(
+                                batch_id=batch.id,
+                                zone_id=rec.zone_id,
+                                zone_name=rec.zone_name,
+                                record_id=rec.record_id,
+                                record_name=rec.record_name,
+                                record_type=rec.record_type,
+                                old_content=old_ip_str,
+                                new_content=new_ip.ip_address,
+                                status="updated",
+                            )
+                        )
+                    except Exception as exc:
+                        any_failed = True
+                        err_msg = str(exc)
+                        warnings.append(f"{rec.record_name}: {err_msg}")
+                        db.add(
+                            DnsChangeItem(
+                                batch_id=batch.id,
+                                zone_id=rec.zone_id,
+                                zone_name=rec.zone_name,
+                                record_id=rec.record_id,
+                                record_name=rec.record_name,
+                                record_type=rec.record_type,
+                                old_content=old_ip_str,
+                                new_content=new_ip.ip_address,
+                                status="failed",
+                                error=err_msg,
+                            )
+                        )
+                if any_failed:
+                    batch.status = "partial"
+
+    db.commit()
+    db.refresh(vm)
+    if batch:
+        db.refresh(batch)
+
+    log_audit(
+        db,
+        "CHANGE_PUBLIC_IP",
+        "virtual_machine",
+        f"Cambio IP per {vm.name}: {old_ip_str} -> {new_ip.ip_address} (MikroTik={payload.apply_mikrotik}, Cloudflare={bool(batch)})",
+        str(vm.id),
+        status="error" if warnings else "success",
+    )
+    return ChangeIpResult(vm=_to_vm_out(vm), dns_batch=batch, warnings=warnings)
 
 
 @router.post("/{vm_id}/archive", response_model=VirtualMachineOut)

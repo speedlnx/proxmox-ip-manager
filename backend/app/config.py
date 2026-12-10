@@ -19,6 +19,9 @@ class Settings(BaseSettings):
     fic_access_token: str = ""
     fic_company_id: str = ""
 
+    # Cloudflare
+    cloudflare_api_token: str = ""
+
     # MikroTik
     mikrotik_host: str = ""
     mikrotik_port: int = 8728

@@ -38,11 +38,12 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({ serviceTypes, onRefres
     }
   };
 
-  const handleTest = async (target: 'proxmox' | 'fic' | 'mikrotik') => {
+  const handleTest = async (target: 'proxmox' | 'fic' | 'mikrotik' | 'cloudflare') => {
     try {
       if (target === 'proxmox') await api.testProxmox();
       if (target === 'fic') await api.testFic();
       if (target === 'mikrotik') await api.testMikrotik();
+      if (target === 'cloudflare') await api.testCloudflare();
       onNotify('success', `Connessione ${target.toUpperCase()} riuscita!`);
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : `Test ${target} fallito`);
@@ -338,6 +339,36 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({ serviceTypes, onRefres
               />
             </div>
           )}
+        </div>
+
+        {/* Cloudflare */}
+        <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-5 space-y-3 lg:col-span-3">
+          <div className="flex items-center justify-between">
+            <div>
+              <h3 className="font-semibold text-white">Cloudflare DNS API v4</h3>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Token API con permessi <span className="font-mono text-slate-300">Zone:Read</span> e{' '}
+                <span className="font-mono text-slate-300">DNS:Edit</span> per verificare gli IP pubblici e aggiornare/ripristinare i record A.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => handleTest('cloudflare')}
+              className="text-xs px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-indigo-300 cursor-pointer shrink-0"
+            >
+              Testa
+            </button>
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">API Token (Bearer)</label>
+            <input
+              type="password"
+              value={cfg.cloudflare_api_token || ''}
+              onChange={(e) => setCfg({ ...cfg, cloudflare_api_token: e.target.value })}
+              placeholder="Inserisci Cloudflare API Token..."
+              className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm font-mono text-slate-100"
+            />
+          </div>
         </div>
 
         <div className="lg:col-span-3 flex justify-end">
