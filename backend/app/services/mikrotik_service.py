@@ -146,11 +146,22 @@ class MikrotikClient:
             addr_id = r_addr.json().get(".id")
 
             try:
-                r_dst = client.put(f"{base}/ip/firewall/nat", json=dstnat_payload)
+                existing_nat_resp = client.get(f"{base}/ip/firewall/nat")
+                existing_nat_resp.raise_for_status()
+                existing_nat = existing_nat_resp.json()
+                place_before_id = (
+                    existing_nat[1].get(".id")
+                    if isinstance(existing_nat, list) and len(existing_nat) > 1
+                    else None
+                )
+
+                dst_body = {**dstnat_payload, **({"place-before": place_before_id} if place_before_id else {})}
+                r_dst = client.put(f"{base}/ip/firewall/nat", json=dst_body)
                 r_dst.raise_for_status()
                 dst_id = r_dst.json().get(".id")
 
-                r_src = client.put(f"{base}/ip/firewall/nat", json=srcnat_payload)
+                src_body = {**srcnat_payload, **({"place-before": place_before_id} if place_before_id else {})}
+                r_src = client.put(f"{base}/ip/firewall/nat", json=src_body)
                 r_src.raise_for_status()
                 src_id = r_src.json().get(".id")
             except Exception:
@@ -175,12 +186,21 @@ class MikrotikClient:
                 matches = ip_addr_res.get(address=addr_payload["address"])
                 addr_id = matches[0].get("id") if matches else None
 
-            dst_id = self._extract_id(nat_res.add(**dstnat_payload))
+            existing_nat = nat_res.get()
+            place_before_id = (
+                (existing_nat[1].get("id") or existing_nat[1].get(".id"))
+                if isinstance(existing_nat, list) and len(existing_nat) > 1
+                else None
+            )
+
+            dst_body = {**dstnat_payload, **({"place-before": place_before_id} if place_before_id else {})}
+            dst_id = self._extract_id(nat_res.add(**dst_body))
             if not dst_id:
                 matches = nat_res.get(comment=dstnat_payload["comment"])
                 dst_id = matches[0].get("id") if matches else None
 
-            src_id = self._extract_id(nat_res.add(**srcnat_payload))
+            src_body = {**srcnat_payload, **({"place-before": place_before_id} if place_before_id else {})}
+            src_id = self._extract_id(nat_res.add(**src_body))
             if not src_id:
                 matches = nat_res.get(comment=srcnat_payload["comment"])
                 src_id = matches[0].get("id") if matches else None

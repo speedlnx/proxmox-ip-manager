@@ -321,6 +321,13 @@ def assign_public_ip(vm_id: int, payload: AssignPublicIpRequest, db: Session = D
     )
     if not target_ip:
         raise HTTPException(status_code=404, detail="Indirizzo IP pubblico non trovato")
+    if target_ip.subnet and target_ip.subnet.prefix_length < 31:
+        net = ipaddress.IPv4Network(target_ip.subnet.cidr, strict=False)
+        if target_ip.ip_address in {str(net.network_address), str(net.broadcast_address)}:
+            raise HTTPException(
+                status_code=400,
+                detail=f"L'IP {target_ip.ip_address} è un indirizzo di rete o broadcast e non è assegnabile.",
+            )
     if target_ip.status != "available" or target_ip.assigned_vm_id is not None:
         raise HTTPException(status_code=400, detail=f"L'IP {target_ip.ip_address} non è disponibile")
 
@@ -452,6 +459,13 @@ async def change_public_ip(vm_id: int, payload: ChangePublicIpRequest, db: Sessi
     )
     if not new_ip:
         raise HTTPException(status_code=404, detail="Nuovo indirizzo IP pubblico non trovato")
+    if new_ip.subnet and new_ip.subnet.prefix_length < 31:
+        net = ipaddress.IPv4Network(new_ip.subnet.cidr, strict=False)
+        if new_ip.ip_address in {str(net.network_address), str(net.broadcast_address)}:
+            raise HTTPException(
+                status_code=400,
+                detail=f"L'IP {new_ip.ip_address} è un indirizzo di rete o broadcast e non è assegnabile.",
+            )
     if new_ip.status != "available" or new_ip.assigned_vm_id is not None:
         raise HTTPException(status_code=400, detail=f"L'IP {new_ip.ip_address} non è disponibile")
 

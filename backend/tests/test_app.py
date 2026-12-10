@@ -525,3 +525,84 @@ def test_mikrotik_manual_network_mode_without_netmask():
             assert ok.status_code == 200
             assert mock_cfg.call_args.kwargs["address_mode"] == "manual_network"
             assert mock_cfg.call_args.kwargs["manual_network"] == "198.51.100.1"
+
+
+def test_mikrotik_nat_rules_placed_before_index_1():
+    import httpx
+    from app.schemas.schemas import IntegrationSettingsOut
+    from app.services.mikrotik_service import MikrotikClient
+
+    # 1. REST API mode
+    cfg_rest = IntegrationSettingsOut(
+        mikrotik_host="192.168.88.1",
+        mikrotik_username="admin",
+        mikrotik_password="secret",
+        mikrotik_use_rest=True,
+        mikrotik_rest_url="https://192.168.88.1/rest",
+    )
+    mk_rest = MikrotikClient(cfg_rest)
+    mock_http = MagicMock()
+    mock_http.__enter__ = MagicMock(return_value=mock_http)
+    mock_http.__exit__ = MagicMock(return_value=None)
+    mock_http.get.return_value = httpx.Response(
+        200,
+        json=[{".id": "*0"}, {".id": "*7"}, {".id": "*9"}],
+        request=httpx.Request("GET", "https://192.168.88.1/rest/ip/firewall/nat"),
+    )
+    mock_http.put.side_effect = [
+        httpx.Response(201, json={".id": "*A1"}, request=httpx.Request("PUT", "https://x")),
+        httpx.Response(201, json={".id": "*N1"}, request=httpx.Request("PUT", "https://x")),
+        httpx.Response(201, json={".id": "*N2"}, request=httpx.Request("PUT", "https://x")),
+    ]
+    with patch("app.services.mikrotik_service.httpx.Client", return_value=mock_http):
+        res = mk_rest.configure_public_ip("203.0.113.2", 29, "203.0.113.0", "ether1", "10.0.0.2", "vm1", 101)
+        assert res.dstnat_id == "*N1"
+        assert res.srcnat_id == "*N2"
+        assert mock_http.put.call_args_list[1].kwargs["json"]["place-before"] == "*7"
+        assert mock_http.put.call_args_list[2].kwargs["json"]["place-before"] == "*7"
+
+    # 2. Binary API mode
+    cfg_bin = IntegrationSettingsOut(
+        mikrotik_host="192.168.88.1",
+        mikrotik_username="admin",
+        mikrotik_password="secret",
+        mikrotik_use_rest=False,
+    )
+    mk_bin = MikrotikClient(cfg_bin)
+    mock_addr_res = MagicMock()
+    mock_addr_res.add.return_value = [{"ret": "*A2"}]
+    mock_nat_res = MagicMock()
+    mock_nat_res.get.return_value = [{"id": "*0"}, {"id": "*5"}]
+    mock_nat_res.add.side_effect = [[{"ret": "*N3"}], [{"ret": "*N4"}]]
+    mock_api = MagicMock()
+    mock_api.get_resource.side_effect = lambda path: mock_addr_res if path == "/ip/address" else mock_nat_res
+    mock_pool = MagicMock()
+    mock_pool.get_api.return_value = mock_api
+
+    with patch.object(mk_bin, "_create_pool", return_value=mock_pool):
+        res2 = mk_bin.configure_public_ip("203.0.113.3", 29, "203.0.113.0", "ether1", "10.0.0.3", "vm2", 102)
+        assert res2.dstnat_id == "*N3"
+        assert res2.srcnat_id == "*N4"
+        assert mock_nat_res.add.call_args_list[0].kwargs["place-before"] == "*5"
+        assert mock_nat_res.add.call_args_list[1].kwargs["place-before"] == "*5"
+
+
+def test_network_and_broadcast_always_excluded():
+    with TestClient(app) as client:
+        res = client.post(
+            "/api/subnets",
+            json={
+                "name": "No Net/Bcast /29",
+                "cidr": "192.0.2.0/29",
+                "mikrotik_interface": "ether1",
+                "exclude_network_broadcast": False,
+            },
+        )
+        assert res.status_code == 201
+        subnet = res.json()
+        assert subnet["total_ips"] == 6
+        ips = [x["ip_address"] for x in client.get("/api/ips/available").json()]
+        assert "192.0.2.0" not in ips
+        assert "192.0.2.7" not in ips
+        assert ips[0] == "192.0.2.1"
+        assert ips[-1] == "192.0.2.6"

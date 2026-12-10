@@ -16,7 +16,6 @@ export const IpPoolsTab: React.FC<IpPoolsTabProps> = ({ subnets, onRefresh, onNo
   const [cidr, setCidr] = useState('');
   const [gateway, setGateway] = useState('');
   const [mikrotikInterface, setMikrotikInterface] = useState('ether1');
-  const [excludeNetBcast, setExcludeNetBcast] = useState(true);
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
   const [syncingCf, setSyncingCf] = useState(false);
@@ -41,7 +40,7 @@ export const IpPoolsTab: React.FC<IpPoolsTabProps> = ({ subnets, onRefresh, onNo
         cidr,
         gateway: gateway.trim() || null,
         mikrotik_interface: mikrotikInterface.trim() || 'ether1',
-        exclude_network_broadcast: excludeNetBcast,
+        exclude_network_broadcast: true,
         notes: notes.trim() || null,
       });
       setShowAdd(false);
@@ -394,15 +393,9 @@ export const IpPoolsTab: React.FC<IpPoolsTabProps> = ({ subnets, onRefresh, onNo
               </div>
             </div>
 
-            <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={excludeNetBcast}
-                onChange={(e) => setExcludeNetBcast(e.target.checked)}
-                className="rounded border-slate-700 bg-slate-950"
-              />
-              Escludi indirizzo di network e broadcast (consigliato per /30 o più grandi)
-            </label>
+            <p className="text-xs text-slate-400">
+              Gli indirizzi di rete e di broadcast vengono esclusi automaticamente dagli IP assegnabili.
+            </p>
 
             <div>
               <label className="block text-xs font-medium text-slate-400 mb-1">Note</label>

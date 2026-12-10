@@ -120,7 +120,7 @@ def create_subnet(payload: IpSubnetCreate, db: Session = Depends(get_db)):
     db.add(subnet)
     db.flush()
 
-    hosts = list(net.hosts()) if (payload.exclude_network_broadcast and net.prefixlen < 31) else list(net)
+    hosts = list(net.hosts()) if net.prefixlen < 31 else list(net)
     for addr in hosts:
         addr_str = str(addr)
         if db.query(PublicIp).filter(PublicIp.ip_address == addr_str).first():
@@ -191,14 +191,23 @@ def delete_subnet(subnet_id: int, db: Session = Depends(get_db)):
     log_audit(db, "DELETE_SUBNET", "ip_subnet", f"Eliminata classe IP {cidr}", str(subnet_id))
 
 
+def _is_network_or_broadcast(ip_obj: PublicIp) -> bool:
+    if not ip_obj.subnet or ip_obj.subnet.prefix_length >= 31:
+        return False
+    net = ipaddress.IPv4Network(ip_obj.subnet.cidr, strict=False)
+    return ip_obj.ip_address in {str(net.network_address), str(net.broadcast_address)}
+
+
 @router.get("/ips/available", response_model=list[PublicIpOut])
 def list_available_ips(db: Session = Depends(get_db)):
     ips = (
         db.query(PublicIp)
+        .options(joinedload(PublicIp.subnet))
         .filter(PublicIp.status == "available", PublicIp.assigned_vm_id.is_(None))
         .all()
     )
-    ips_sorted = sorted(ips, key=lambda x: int(ipaddress.IPv4Address(x.ip_address)))
+    assignable = [x for x in ips if not _is_network_or_broadcast(x)]
+    ips_sorted = sorted(assignable, key=lambda x: int(ipaddress.IPv4Address(x.ip_address)))
     return [_to_ip_out(x) for x in ips_sorted]
 
 
