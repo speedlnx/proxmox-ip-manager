@@ -659,3 +659,27 @@ def test_change_ip_to_lower_id_does_not_violate_unique_constraint():
         )
         assert chg.status_code == 200, chg.text
         assert chg.json()["vm"]["public_ip_address"] == lower_ip["ip_address"]
+
+
+def test_mikrotik_remove_ignores_missing_item():
+    from app.schemas.schemas import IntegrationSettingsOut
+    from app.services.mikrotik_service import MikrotikClient
+
+    cfg = IntegrationSettingsOut(
+        mikrotik_host="192.168.88.1",
+        mikrotik_username="admin",
+        mikrotik_password="secret",
+        mikrotik_use_rest=False,
+    )
+    mk = MikrotikClient(cfg)
+    mock_addr_res = MagicMock()
+    mock_addr_res.remove.side_effect = RuntimeError("Error: no such item")
+    mock_nat_res = MagicMock()
+    mock_nat_res.remove.side_effect = RuntimeError("Error: no such item")
+    mock_api = MagicMock()
+    mock_api.get_resource.side_effect = lambda path: mock_addr_res if path == "/ip/address" else mock_nat_res
+    mock_pool = MagicMock()
+    mock_pool.get_api.return_value = mock_api
+
+    with patch.object(mk, "_create_pool", return_value=mock_pool):
+        mk.remove_public_ip("*A1", "*N1", "*N2", "203.0.113.2", 29)

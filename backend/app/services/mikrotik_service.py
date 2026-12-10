@@ -183,8 +183,14 @@ class MikrotikClient:
 
             addr_id = self._extract_id(ip_addr_res.add(**addr_payload))
             if not addr_id:
-                matches = ip_addr_res.get(address=addr_payload["address"])
-                addr_id = matches[0].get("id") if matches else None
+                candidates = [addr_payload["address"]]
+                if "/" not in addr_payload["address"]:
+                    candidates.append(f"{addr_payload['address']}/32")
+                for cand in candidates:
+                    matches = ip_addr_res.get(address=cand)
+                    if matches:
+                        addr_id = matches[0].get("id")
+                        break
 
             existing_nat = nat_res.get()
             place_before_id = (
@@ -221,6 +227,14 @@ class MikrotikClient:
             return result
         return None
 
+    @staticmethod
+    def _safe_api_remove(resource, item_id: str) -> None:
+        try:
+            resource.remove(id=item_id)
+        except Exception as exc:
+            if "no such item" not in str(exc).lower():
+                raise
+
     def remove_public_ip(
         self,
         address_id: str | None,
@@ -253,7 +267,7 @@ class MikrotikClient:
             nat_res = api.get_resource("/ip/firewall/nat")
 
             if address_id:
-                ip_addr_res.remove(id=address_id)
+                self._safe_api_remove(ip_addr_res, address_id)
             elif public_ip:
                 candidates = {f"{public_ip}/32"}
                 if prefix_length:
@@ -261,10 +275,10 @@ class MikrotikClient:
                 for addr_cand in candidates:
                     for row in ip_addr_res.get(address=addr_cand):
                         if row.get("id"):
-                            ip_addr_res.remove(id=row["id"])
+                            self._safe_api_remove(ip_addr_res, row["id"])
 
             for rule_id in (dstnat_id, srcnat_id):
                 if rule_id:
-                    nat_res.remove(id=rule_id)
+                    self._safe_api_remove(nat_res, rule_id)
         finally:
             pool.disconnect()
