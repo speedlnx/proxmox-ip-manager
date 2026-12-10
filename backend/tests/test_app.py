@@ -606,3 +606,56 @@ def test_network_and_broadcast_always_excluded():
         assert "192.0.2.7" not in ips
         assert ips[0] == "192.0.2.1"
         assert ips[-1] == "192.0.2.6"
+
+
+def test_change_ip_to_lower_id_does_not_violate_unique_constraint():
+    with TestClient(app) as client:
+        s_res = client.post(
+            "/api/subnets",
+            json={
+                "name": "Flush Order /29",
+                "cidr": "203.0.113.0/29",
+                "mikrotik_interface": "ether1",
+            },
+        )
+        assert s_res.status_code == 201
+        avail = client.get("/api/ips/available").json()
+        lower_ip, higher_ip = avail[0], avail[1]
+        assert lower_ip["id"] < higher_ip["id"]
+
+        with patch(
+            "app.routers.vms.ProxmoxClient.list_vms_and_containers",
+            new=AsyncMock(
+                return_value=[
+                    ProxmoxVmInfo(
+                        vmid=401,
+                        node="pve1",
+                        vm_type="qemu",
+                        name="vm-flush",
+                        status="running",
+                        private_ip="10.0.0.41",
+                    )
+                ]
+            ),
+        ):
+            assert client.post("/api/vms/sync").status_code == 200
+        vm_id = client.get("/api/vms?archived=false").json()[0]["id"]
+
+        # Assign higher_ip first, then change to lower_ip (triggers reverse-ID flush order)
+        assert (
+            client.post(
+                f"/api/vms/{vm_id}/assign-ip",
+                json={"public_ip_id": higher_ip["id"], "apply_mikrotik": False},
+            ).status_code
+            == 200
+        )
+        chg = client.post(
+            f"/api/vms/{vm_id}/change-ip",
+            json={
+                "new_public_ip_id": lower_ip["id"],
+                "apply_mikrotik": False,
+                "update_cloudflare": False,
+            },
+        )
+        assert chg.status_code == 200, chg.text
+        assert chg.json()["vm"]["public_ip_address"] == lower_ip["ip_address"]

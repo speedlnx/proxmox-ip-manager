@@ -90,6 +90,7 @@ def _release_vm_public_ip(
     pub_ip.mikrotik_srcnat_id = None
     pub_ip.mikrotik_synced = False
     pub_ip.mikrotik_error = None
+    db.flush()
     return released_addr
 
 
