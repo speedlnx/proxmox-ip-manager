@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from app.database import Base, engine
 from app.main import app, seed_defaults
 from app.services.fattureincloud_service import FicClientInfo
+from app.services.ispconfig_service import IspConfigSnapshot
 from app.services.mikrotik_service import MikrotikAssignmentResult
 from app.services.proxmox_service import ProxmoxVmInfo
 from app.services.router_config_service import MikrotikConfigSnapshot, hash_config_text, normalize_mikrotik_sections
@@ -983,3 +984,167 @@ def test_customer_routers_lifecycle_mikrotik_backup_diff_triggers_and_ubiquiti()
         assert restore_res.status_code == 200
         assert restore_res.json()["restored"]["customer_routers"] == 2
         assert restore_res.json()["restored"]["router_config_backups"] == 4
+
+
+def test_ispconfig_servers_sync_client_mapping_aliases_quotas_and_summary():
+    with TestClient(app) as client:
+        # 1. Verify ISPConfig is seeded in service types
+        st_names = [s["name"] for s in client.get("/api/service-types").json()]
+        assert "ISPConfig" in st_names
+
+        # 2. Sync two clients from Fatture in Cloud
+        with patch(
+            "app.routers.clients.FattureInCloudClient.list_clients",
+            new=AsyncMock(
+                return_value=[
+                    FicClientInfo(fic_id=1001, name="Alpha Srl"),
+                    FicClientInfo(fic_id=1002, name="Beta Snc"),
+                ]
+            ),
+        ):
+            assert client.post("/api/clients/sync").status_code == 200
+
+        clients = client.get("/api/clients").json()
+        alpha = next(c for c in clients if c["name"] == "Alpha Srl")
+        beta = next(c for c in clients if c["name"] == "Beta Snc")
+
+        # 3. Sync two VMs from Proxmox and mark both as ISPConfig
+        pve_vms = [
+            ProxmoxVmInfo(vmid=201, node="pve1", vm_type="qemu", name="isp-node-1", status="running", private_ip="10.0.1.10"),
+            ProxmoxVmInfo(vmid=202, node="pve1", vm_type="lxc", name="isp-node-2", status="running", private_ip="10.0.1.11"),
+        ]
+        with patch("app.routers.vms.ProxmoxClient.list_vms_and_containers", new=AsyncMock(return_value=pve_vms)):
+            assert client.post("/api/vms/sync").status_code == 200
+
+        vms = client.get("/api/vms?archived=false").json()
+        vm1 = next(v for v in vms if v["proxmox_vmid"] == 201)
+        vm2 = next(v for v in vms if v["proxmox_vmid"] == 202)
+        for v in (vm1, vm2):
+            assert client.patch(f"/api/vms/{v['id']}", json={"service_type": "ISPConfig"}).status_code == 200
+
+        stats = client.get("/api/dashboard/stats").json()
+        assert stats["total_ispconfig_servers"] == 2
+
+        # 4. Configure API on vm1 and vm2
+        cfg1 = client.put(
+            f"/api/ispconfig/servers/{vm1['id']}/config",
+            json={
+                "api_url": "https://10.0.1.10:8080",
+                "username": "remote_ro",
+                "password": "secret",
+                "verify_ssl": False,
+            },
+        )
+        assert cfg1.status_code == 200
+        assert cfg1.json()["configured"] is True
+        assert cfg1.json()["api_url"] == "https://10.0.1.10:8080/remote/json.php"
+
+        # 5. Test connection and sync vm1 with mocked snapshot
+        with patch(
+            "app.routers.ispconfig.IspConfigClient.test_connection",
+            new=AsyncMock(return_value={"api_url": "https://10.0.1.10:8080/remote/json.php", "servers": [{"server_id": 1, "server_name": "isp1"}]}),
+        ):
+            t_res = client.post(f"/api/ispconfig/servers/{vm1['id']}/test")
+            assert t_res.status_code == 200
+            assert t_res.json()["ok"] is True
+
+        snap1 = IspConfigSnapshot(
+            clients=[
+                {"client_id": 1, "sys_groupid": 10, "username": "u_alpha", "company_name": "Alpha Srl", "locked": "n", "canceled": "n"},
+                {"client_id": 2, "sys_groupid": 20, "username": "u_shared", "company_name": "Shared", "locked": "n", "canceled": "n"},
+            ],
+            web_domains=[
+                {"domain_id": 11, "sys_groupid": 10, "domain": "alpha.it", "type": "vhost", "php": "php-fpm", "ssl": "y", "ssl_letsencrypt": "y", "hd_quota": 5000, "active": "y"},
+                {"domain_id": 12, "sys_groupid": 20, "domain": "beta-shop.it", "type": "vhost", "php": "php-fpm", "ssl": "y", "ssl_letsencrypt": "n", "hd_quota": 2000, "active": "y"},
+                {"domain_id": 13, "sys_groupid": 10, "domain": "old-alpha.it", "type": "vhost", "active": "n"},
+            ],
+            ftp_users=[
+                {"ftp_user_id": 21, "sys_groupid": 10, "parent_domain_id": 11, "username": "alpha_ftp", "dir": "/var/www/alpha.it", "active": "y"},
+            ],
+            shell_users=[
+                {"shell_user_id": 31, "sys_groupid": 10, "parent_domain_id": 11, "username": "alpha_ssh", "chroot": "jailkit", "active": "y"},
+            ],
+            db_users=[
+                {"database_user_id": 41, "sys_groupid": 10, "database_user": "c10_dbu"},
+            ],
+            databases=[
+                {"database_id": 51, "sys_groupid": 10, "parent_domain_id": 11, "database_name": "c10_wp", "database_user_id": 41, "type": "mysql", "database_quota": 1000, "active": "y"},
+            ],
+            mail_domains=[
+                {"domain_id": 61, "sys_groupid": 10, "domain": "alpha.it", "active": "y"},
+                {"domain_id": 62, "sys_groupid": 20, "domain": "beta-shop.it", "active": "y"},
+            ],
+            mailboxes=[
+                {"mailuser_id": 71, "sys_groupid": 10, "email": "info@alpha.it", "name": "Info", "quota": 1073741824, "postfix": "y"},
+                {"mailuser_id": 72, "sys_groupid": 10, "email": "sales@alpha.it", "name": "Sales", "quota": 536870912, "postfix": "y"},
+                {"mailuser_id": 73, "sys_groupid": 20, "email": "ordini@beta-shop.it", "name": "Ordini", "quota": 1073741824, "postfix": "y"},
+            ],
+            mail_aliases=[
+                {"forwarding_id": 81, "sys_groupid": 10, "type": "alias", "source": "contatti@alpha.it", "destination": "info@alpha.it", "active": "y"},
+            ],
+            mail_forwards=[
+                {"forwarding_id": 82, "sys_groupid": 20, "type": "forward", "source": "support@beta-shop.it", "destination": "ext@gmail.com", "active": "y"},
+            ],
+            disk_partitions=[
+                {"filesystem": "/dev/sda1", "mountpoint": "/", "total_mb": 102400.0, "used_mb": 40960.0, "available_mb": 61440.0, "used_percent": 40.0}
+            ],
+            web_usage_by_domain={"alpha.it": 1250.5, "beta-shop.it": 300.0},
+            db_usage_by_name={"c10_wp": 120.25},
+            mail_usage_by_email={"info@alpha.it": 250.0, "sales@alpha.it": 50.0, "ordini@beta-shop.it": 100.0},
+        )
+        with patch("app.services.ispconfig_service.IspConfigClient.fetch_full_snapshot", new=AsyncMock(return_value=snap1)):
+            s1 = client.post(f"/api/ispconfig/servers/{vm1['id']}/sync")
+            assert s1.status_code == 200, s1.text
+            sd = s1.json()
+            assert sd["panel_users"] == 2
+            assert sd["web_domains"] == 3
+            assert sd["mail_forwards"] == 2
+
+        detail = client.get(f"/api/ispconfig/servers/{vm1['id']}/detail").json()
+        assert detail["server"]["total_web_used_mb"] == 1550.5
+        assert detail["server"]["total_db_used_mb"] == 120.25
+        assert detail["server"]["total_mail_used_mb"] == 400.0
+        assert len(detail["server"]["disk_partitions"]) == 1
+
+        # 6. Map panel user u_alpha -> Alpha Srl (inherits to web, ftp, ssh, db, mail)
+        #    and direct override web domain beta-shop.it + mail domain beta-shop.it -> Beta Snc
+        pu_alpha = next(p for p in detail["panel_users"] if p["username"] == "u_alpha")
+        wd_beta = next(w for w in detail["web_domains"] if w["domain"] == "beta-shop.it")
+        md_beta = next(m for m in detail["mail_domains"] if m["domain"] == "beta-shop.it")
+
+        assert client.patch(f"/api/ispconfig/panel-users/{pu_alpha['id']}/client", json={"client_id": alpha["id"]}).status_code == 200
+        assert client.patch(f"/api/ispconfig/web-domains/{wd_beta['id']}/client", json={"client_id": beta["id"]}).status_code == 200
+        assert client.patch(f"/api/ispconfig/mail-domains/{md_beta['id']}/client", json={"client_id": beta["id"]}).status_code == 200
+
+        # 7. Re-sync vm1 and verify client mappings are preserved!
+        with patch("app.services.ispconfig_service.IspConfigClient.fetch_full_snapshot", new=AsyncMock(return_value=snap1)):
+            assert client.post(f"/api/ispconfig/servers/{vm1['id']}/sync").status_code == 200
+
+        summaries = client.get("/api/ispconfig/client-summary?only_active=true").json()
+        alpha_sum = next(c for c in summaries if c["client_id"] == alpha["id"])
+        beta_sum = next(c for c in summaries if c["client_id"] == beta["id"])
+
+        assert alpha_sum["total_servers"] == 1
+        assert alpha_sum["total_web_domains"] == 1  # old-alpha.it excluded by only_active=true
+        assert alpha_sum["total_ftp_users"] == 1
+        assert alpha_sum["total_shell_users"] == 1
+        assert alpha_sum["total_db_users"] == 1
+        assert alpha_sum["total_databases"] == 1
+        assert alpha_sum["total_mail_domains"] == 1
+        assert alpha_sum["total_mailboxes"] == 2
+        assert alpha_sum["total_mail_forwards"] == 1
+        assert alpha_sum["total_used_mb"] == 1670.75  # 1250.5 web + 120.25 db + 300 mail
+
+        assert beta_sum["total_web_domains"] == 1
+        assert beta_sum["total_mail_domains"] == 1
+        assert beta_sum["total_mailboxes"] == 1
+        assert beta_sum["total_mail_forwards"] == 1
+
+        # 8. Export & restore includes ISPConfig data
+        exported = client.get("/api/backup/export").json()
+        assert len(exported["data"]["ispconfig_servers"]) == 1
+        assert len(exported["data"]["ispconfig_web_domains"]) == 3
+        restore_res = client.post("/api/backup/restore", json=exported)
+        assert restore_res.status_code == 200
+        assert restore_res.json()["restored"]["ispconfig_servers"] == 1
+        assert restore_res.json()["restored"]["ispconfig_web_domains"] == 3

@@ -44,6 +44,8 @@ def get_dashboard_stats(db: Session = Depends(get_db)):
         db.query(CustomerRouter).filter(CustomerRouter.has_unacknowledged_changes.is_(True)).count()
     )
 
+    total_ispconfig_servers = active_vms.filter(VirtualMachine.service_type == "ISPConfig").count()
+
     return DashboardStats(
         total_active_vms=total_active,
         total_qemu=total_qemu,
@@ -60,6 +62,7 @@ def get_dashboard_stats(db: Session = Depends(get_db)):
         mikrotik_routers=mikrotik_routers,
         ubiquiti_routers=ubiquiti_routers,
         routers_with_changes=routers_with_changes,
+        total_ispconfig_servers=total_ispconfig_servers,
     )
 
 

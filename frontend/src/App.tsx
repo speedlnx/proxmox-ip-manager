@@ -1,15 +1,16 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Archive, Globe, Network, Router as RouterIcon, Server, Settings, Users } from 'lucide-react';
+import { Archive, Globe, Layers, Network, Router as RouterIcon, Server, Settings, Users } from 'lucide-react';
 import { api } from './api';
 import { ArchiveTab } from './components/ArchiveTab';
 import { ClientsTab } from './components/ClientsTab';
 import { IpPoolsTab } from './components/IpPoolsTab';
+import { IspConfigTab } from './components/IspConfigTab';
 import { RoutersTab } from './components/RoutersTab';
 import { SettingsTab } from './components/SettingsTab';
 import { VmsTab } from './components/VmsTab';
 import type { Client, CustomerRouter, DashboardStats, IpSubnet, PublicIp, ServiceType, VirtualMachine } from './types';
 
-type TabKey = 'vms' | 'ips' | 'routers' | 'clients' | 'archive' | 'settings';
+type TabKey = 'vms' | 'ips' | 'routers' | 'ispconfig' | 'clients' | 'archive' | 'settings';
 
 export function App() {
   const [tab, setTab] = useState<TabKey>('vms');
@@ -67,6 +68,7 @@ export function App() {
       badge: stats?.total_routers,
       alert: (stats?.routers_with_changes ?? 0) > 0,
     },
+    { key: 'ispconfig', label: 'ISPConfig', icon: Layers, badge: stats?.total_ispconfig_servers },
     { key: 'clients', label: 'Rubrica Clienti', icon: Users, badge: stats?.total_clients },
     { key: 'archive', label: 'Archivio', icon: Archive, badge: stats?.total_archived_vms },
     { key: 'settings', label: 'Impostazioni', icon: Settings },
@@ -169,6 +171,9 @@ export function App() {
         {tab === 'ips' && <IpPoolsTab subnets={subnets} onRefresh={refreshAll} onNotify={notify} />}
         {tab === 'routers' && (
           <RoutersTab routers={routers} clients={clients} onRefresh={refreshAll} onNotify={notify} />
+        )}
+        {tab === 'ispconfig' && (
+          <IspConfigTab clients={clients} onRefresh={refreshAll} onNotify={notify} />
         )}
         {tab === 'clients' && <ClientsTab clients={clients} onRefresh={refreshAll} onNotify={notify} />}
         {tab === 'archive' && <ArchiveTab archivedVms={archivedVms} />}

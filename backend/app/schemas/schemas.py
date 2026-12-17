@@ -228,6 +228,7 @@ class DashboardStats(BaseModel):
     mikrotik_routers: int = 0
     ubiquiti_routers: int = 0
     routers_with_changes: int = 0
+    total_ispconfig_servers: int = 0
 
 
 class CloudflareDnsRecordOut(BaseModel):
@@ -465,3 +466,305 @@ class RouterDiffResult(BaseModel):
     removed_lines: int
     summary: str
     diff_text: str
+
+
+class IspConfigServerConfigIn(BaseModel):
+    api_url: str = Field(..., min_length=5, max_length=255)
+    username: str = Field(..., min_length=1, max_length=120)
+    password: str | None = Field(default=None, max_length=255)
+    verify_ssl: bool = False
+    ispconfig_server_id: int | None = None
+    notes: str | None = None
+
+
+class IspConfigDiskPartitionOut(BaseModel):
+    filesystem: str
+    mountpoint: str
+    total_mb: float = 0.0
+    used_mb: float = 0.0
+    available_mb: float = 0.0
+    used_percent: float = 0.0
+
+
+class IspConfigServerSummaryOut(BaseModel):
+    vm_id: int
+    vm_name: str
+    proxmox_vmid: int
+    node: str
+    vm_type: str
+    proxmox_status: str
+    private_ip: str | None = None
+    public_ip_address: str | None = None
+    vm_client_id: int | None = None
+    vm_client_name: str | None = None
+
+    configured: bool = False
+    server_db_id: int | None = None
+    api_url: str = ""
+    username: str = ""
+    has_password: bool = False
+    verify_ssl: bool = False
+    ispconfig_server_id: int | None = None
+    notes: str | None = None
+
+    last_sync_at: datetime | None = None
+    last_sync_status: str = "never"
+    last_error: str | None = None
+
+    panel_users_total: int = 0
+    panel_users_active: int = 0
+    web_domains_total: int = 0
+    web_domains_active: int = 0
+    ftp_users_total: int = 0
+    ftp_users_active: int = 0
+    shell_users_total: int = 0
+    shell_users_active: int = 0
+    db_users_total: int = 0
+    databases_total: int = 0
+    databases_active: int = 0
+    mail_domains_total: int = 0
+    mail_domains_active: int = 0
+    mailboxes_total: int = 0
+    mailboxes_active: int = 0
+    mail_forwards_total: int = 0
+    mail_forwards_active: int = 0
+
+    total_web_used_mb: float = 0.0
+    total_web_quota_mb: float = 0.0
+    total_db_used_mb: float = 0.0
+    total_db_quota_mb: float = 0.0
+    total_mail_used_mb: float = 0.0
+    total_mail_quota_mb: float = 0.0
+    disk_partitions: list[IspConfigDiskPartitionOut] = []
+
+
+class IspConfigPanelUserOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    server_id: int
+    isp_client_id: int
+    sys_groupid: int | None = None
+    username: str
+    company_name: str | None = None
+    contact_name: str | None = None
+    email: str | None = None
+    active: bool
+    mapped_client_id: int | None = None
+    effective_client_id: int | None = None
+    effective_client_name: str | None = None
+
+
+class IspConfigWebDomainOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    server_id: int
+    isp_domain_id: int
+    sys_groupid: int | None = None
+    domain: str
+    domain_type: str
+    ip_address: str | None = None
+    php_mode: str | None = None
+    ssl_enabled: bool
+    letsencrypt_enabled: bool
+    hd_quota_mb: float | None = None
+    used_mb: float | None = None
+    traffic_quota_mb: float | None = None
+    active: bool
+    mapped_client_id: int | None = None
+    effective_client_id: int | None = None
+    effective_client_name: str | None = None
+    is_direct_mapping: bool = False
+
+
+class IspConfigFtpUserOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    server_id: int
+    isp_ftp_id: int
+    sys_groupid: int | None = None
+    parent_domain_id: int | None = None
+    parent_domain_name: str | None = None
+    username: str
+    directory: str | None = None
+    quota_mb: float | None = None
+    active: bool
+    effective_client_id: int | None = None
+    effective_client_name: str | None = None
+
+
+class IspConfigShellUserOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    server_id: int
+    isp_shell_id: int
+    sys_groupid: int | None = None
+    parent_domain_id: int | None = None
+    parent_domain_name: str | None = None
+    username: str
+    chroot: str | None = None
+    directory: str | None = None
+    quota_mb: float | None = None
+    active: bool
+    effective_client_id: int | None = None
+    effective_client_name: str | None = None
+
+
+class IspConfigDbUserOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    server_id: int
+    isp_db_user_id: int
+    sys_groupid: int | None = None
+    username: str
+    effective_client_id: int | None = None
+    effective_client_name: str | None = None
+
+
+class IspConfigDatabaseOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    server_id: int
+    isp_database_id: int
+    sys_groupid: int | None = None
+    parent_domain_id: int | None = None
+    parent_domain_name: str | None = None
+    database_name: str
+    database_user: str | None = None
+    database_type: str
+    quota_mb: float | None = None
+    used_mb: float | None = None
+    remote_access: bool
+    active: bool
+    mapped_client_id: int | None = None
+    effective_client_id: int | None = None
+    effective_client_name: str | None = None
+    is_direct_mapping: bool = False
+
+
+class IspConfigMailDomainOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    server_id: int
+    isp_mail_domain_id: int
+    sys_groupid: int | None = None
+    domain: str
+    active: bool
+    mapped_client_id: int | None = None
+    effective_client_id: int | None = None
+    effective_client_name: str | None = None
+    is_direct_mapping: bool = False
+
+
+class IspConfigMailboxOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    server_id: int
+    isp_mailuser_id: int
+    sys_groupid: int | None = None
+    email: str
+    domain: str
+    name: str | None = None
+    quota_mb: float | None = None
+    used_mb: float | None = None
+    active: bool
+    autoresponder: bool
+    effective_client_id: int | None = None
+    effective_client_name: str | None = None
+
+
+class IspConfigMailForwardOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    server_id: int
+    isp_forwarding_id: int
+    sys_groupid: int | None = None
+    entry_type: str
+    source: str
+    destination: str
+    domain: str
+    active: bool
+    effective_client_id: int | None = None
+    effective_client_name: str | None = None
+
+
+class IspConfigServerDetailOut(BaseModel):
+    server: IspConfigServerSummaryOut
+    panel_users: list[IspConfigPanelUserOut] = []
+    web_domains: list[IspConfigWebDomainOut] = []
+    ftp_users: list[IspConfigFtpUserOut] = []
+    shell_users: list[IspConfigShellUserOut] = []
+    db_users: list[IspConfigDbUserOut] = []
+    databases: list[IspConfigDatabaseOut] = []
+    mail_domains: list[IspConfigMailDomainOut] = []
+    mailboxes: list[IspConfigMailboxOut] = []
+    mail_forwards: list[IspConfigMailForwardOut] = []
+
+
+class IspConfigSyncResult(BaseModel):
+    vm_id: int
+    vm_name: str
+    panel_users: int = 0
+    web_domains: int = 0
+    ftp_users: int = 0
+    shell_users: int = 0
+    db_users: int = 0
+    databases: int = 0
+    mail_domains: int = 0
+    mailboxes: int = 0
+    mail_forwards: int = 0
+    warnings: list[str] = []
+
+
+class IspConfigClientMappingUpdate(BaseModel):
+    client_id: int | None = None
+
+
+class IspConfigClientServerBreakdownOut(BaseModel):
+    vm_id: int
+    vm_name: str
+    public_ip_address: str | None = None
+    private_ip: str | None = None
+    panel_users_count: int = 0
+    web_domains_count: int = 0
+    ftp_users_count: int = 0
+    shell_users_count: int = 0
+    db_users_count: int = 0
+    databases_count: int = 0
+    mail_domains_count: int = 0
+    mailboxes_count: int = 0
+    mail_forwards_count: int = 0
+    web_used_mb: float = 0.0
+    web_quota_mb: float = 0.0
+    db_used_mb: float = 0.0
+    db_quota_mb: float = 0.0
+    mail_used_mb: float = 0.0
+    mail_quota_mb: float = 0.0
+    web_domains: list[str] = []
+    mail_domains: list[str] = []
+
+
+class IspConfigClientSummaryOut(BaseModel):
+    client_id: int | None = None
+    client_name: str
+    total_servers: int = 0
+    total_panel_users: int = 0
+    total_web_domains: int = 0
+    total_ftp_users: int = 0
+    total_shell_users: int = 0
+    total_db_users: int = 0
+    total_databases: int = 0
+    total_mail_domains: int = 0
+    total_mailboxes: int = 0
+    total_mail_forwards: int = 0
+    total_used_mb: float = 0.0
+    total_quota_mb: float = 0.0
+    servers: list[IspConfigClientServerBreakdownOut] = []

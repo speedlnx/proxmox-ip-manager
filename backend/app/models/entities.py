@@ -99,6 +99,9 @@ class VirtualMachine(Base):
 
     client: Mapped[Client | None] = relationship("Client", back_populates="vms")
     public_ip: Mapped["PublicIp | None"] = relationship("PublicIp", back_populates="assigned_vm", uselist=False)
+    ispconfig_server: Mapped["IspConfigServer | None"] = relationship(
+        "IspConfigServer", back_populates="vm", uselist=False, cascade="all, delete-orphan"
+    )
 
 
 class PublicIp(Base):
@@ -288,3 +291,240 @@ class RouterChangeEvent(Base):
     detected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
 
     router: Mapped[CustomerRouter] = relationship("CustomerRouter", back_populates="change_events")
+
+
+class IspConfigServer(Base):
+    __tablename__ = "ispconfig_servers"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    vm_id: Mapped[int] = mapped_column(
+        ForeignKey("virtual_machines.id", ondelete="CASCADE"), unique=True, index=True
+    )
+    api_url: Mapped[str] = mapped_column(String(255), default="")
+    username: Mapped[str] = mapped_column(String(120), default="")
+    password: Mapped[str] = mapped_column(String(255), default="")
+    verify_ssl: Mapped[bool] = mapped_column(Boolean, default=False)
+    ispconfig_server_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+    last_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_sync_status: Mapped[str] = mapped_column(String(32), default="never")  # never | ok | error
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    disk_stats_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    total_web_used_mb: Mapped[float] = mapped_column(Float, default=0.0)
+    total_web_quota_mb: Mapped[float] = mapped_column(Float, default=0.0)
+    total_db_used_mb: Mapped[float] = mapped_column(Float, default=0.0)
+    total_db_quota_mb: Mapped[float] = mapped_column(Float, default=0.0)
+    total_mail_used_mb: Mapped[float] = mapped_column(Float, default=0.0)
+    total_mail_quota_mb: Mapped[float] = mapped_column(Float, default=0.0)
+
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+    vm: Mapped[VirtualMachine] = relationship("VirtualMachine", back_populates="ispconfig_server")
+    panel_users: Mapped[list["IspConfigPanelUser"]] = relationship(
+        "IspConfigPanelUser", back_populates="server", cascade="all, delete-orphan"
+    )
+    web_domains: Mapped[list["IspConfigWebDomain"]] = relationship(
+        "IspConfigWebDomain", back_populates="server", cascade="all, delete-orphan"
+    )
+    ftp_users: Mapped[list["IspConfigFtpUser"]] = relationship(
+        "IspConfigFtpUser", back_populates="server", cascade="all, delete-orphan"
+    )
+    shell_users: Mapped[list["IspConfigShellUser"]] = relationship(
+        "IspConfigShellUser", back_populates="server", cascade="all, delete-orphan"
+    )
+    db_users: Mapped[list["IspConfigDbUser"]] = relationship(
+        "IspConfigDbUser", back_populates="server", cascade="all, delete-orphan"
+    )
+    databases: Mapped[list["IspConfigDatabase"]] = relationship(
+        "IspConfigDatabase", back_populates="server", cascade="all, delete-orphan"
+    )
+    mail_domains: Mapped[list["IspConfigMailDomain"]] = relationship(
+        "IspConfigMailDomain", back_populates="server", cascade="all, delete-orphan"
+    )
+    mailboxes: Mapped[list["IspConfigMailbox"]] = relationship(
+        "IspConfigMailbox", back_populates="server", cascade="all, delete-orphan"
+    )
+    mail_forwards: Mapped[list["IspConfigMailForward"]] = relationship(
+        "IspConfigMailForward", back_populates="server", cascade="all, delete-orphan"
+    )
+
+
+class IspConfigPanelUser(Base):
+    __tablename__ = "ispconfig_panel_users"
+    __table_args__ = (UniqueConstraint("server_id", "isp_client_id", name="uq_isp_panel_user_server_cid"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    server_id: Mapped[int] = mapped_column(ForeignKey("ispconfig_servers.id", ondelete="CASCADE"), index=True)
+    isp_client_id: Mapped[int] = mapped_column(Integer)
+    sys_groupid: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    username: Mapped[str] = mapped_column(String(120), default="")
+    company_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    contact_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    mapped_client_id: Mapped[int | None] = mapped_column(
+        ForeignKey("clients.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+
+    server: Mapped[IspConfigServer] = relationship("IspConfigServer", back_populates="panel_users")
+    mapped_client: Mapped[Client | None] = relationship("Client")
+
+
+class IspConfigWebDomain(Base):
+    __tablename__ = "ispconfig_web_domains"
+    __table_args__ = (UniqueConstraint("server_id", "isp_domain_id", name="uq_isp_web_domain_server_did"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    server_id: Mapped[int] = mapped_column(ForeignKey("ispconfig_servers.id", ondelete="CASCADE"), index=True)
+    isp_domain_id: Mapped[int] = mapped_column(Integer)
+    sys_groupid: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    domain: Mapped[str] = mapped_column(String(255), index=True)
+    domain_type: Mapped[str] = mapped_column(String(32), default="vhost")
+    ip_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    php_mode: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    ssl_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    letsencrypt_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    hd_quota_mb: Mapped[float | None] = mapped_column(Float, nullable=True)
+    used_mb: Mapped[float | None] = mapped_column(Float, nullable=True)
+    traffic_quota_mb: Mapped[float | None] = mapped_column(Float, nullable=True)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    mapped_client_id: Mapped[int | None] = mapped_column(
+        ForeignKey("clients.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+
+    server: Mapped[IspConfigServer] = relationship("IspConfigServer", back_populates="web_domains")
+    mapped_client: Mapped[Client | None] = relationship("Client")
+
+
+class IspConfigFtpUser(Base):
+    __tablename__ = "ispconfig_ftp_users"
+    __table_args__ = (UniqueConstraint("server_id", "isp_ftp_id", name="uq_isp_ftp_user_server_fid"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    server_id: Mapped[int] = mapped_column(ForeignKey("ispconfig_servers.id", ondelete="CASCADE"), index=True)
+    isp_ftp_id: Mapped[int] = mapped_column(Integer)
+    sys_groupid: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    parent_domain_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    parent_domain_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    username: Mapped[str] = mapped_column(String(120))
+    directory: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    quota_mb: Mapped[float | None] = mapped_column(Float, nullable=True)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+    server: Mapped[IspConfigServer] = relationship("IspConfigServer", back_populates="ftp_users")
+
+
+class IspConfigShellUser(Base):
+    __tablename__ = "ispconfig_shell_users"
+    __table_args__ = (UniqueConstraint("server_id", "isp_shell_id", name="uq_isp_shell_user_server_sid"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    server_id: Mapped[int] = mapped_column(ForeignKey("ispconfig_servers.id", ondelete="CASCADE"), index=True)
+    isp_shell_id: Mapped[int] = mapped_column(Integer)
+    sys_groupid: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    parent_domain_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    parent_domain_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    username: Mapped[str] = mapped_column(String(120))
+    chroot: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    directory: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    quota_mb: Mapped[float | None] = mapped_column(Float, nullable=True)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+    server: Mapped[IspConfigServer] = relationship("IspConfigServer", back_populates="shell_users")
+
+
+class IspConfigDbUser(Base):
+    __tablename__ = "ispconfig_db_users"
+    __table_args__ = (UniqueConstraint("server_id", "isp_db_user_id", name="uq_isp_db_user_server_uid"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    server_id: Mapped[int] = mapped_column(ForeignKey("ispconfig_servers.id", ondelete="CASCADE"), index=True)
+    isp_db_user_id: Mapped[int] = mapped_column(Integer)
+    sys_groupid: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    username: Mapped[str] = mapped_column(String(120))
+
+    server: Mapped[IspConfigServer] = relationship("IspConfigServer", back_populates="db_users")
+
+
+class IspConfigDatabase(Base):
+    __tablename__ = "ispconfig_databases"
+    __table_args__ = (UniqueConstraint("server_id", "isp_database_id", name="uq_isp_db_server_dbid"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    server_id: Mapped[int] = mapped_column(ForeignKey("ispconfig_servers.id", ondelete="CASCADE"), index=True)
+    isp_database_id: Mapped[int] = mapped_column(Integer)
+    sys_groupid: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    parent_domain_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    parent_domain_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    database_name: Mapped[str] = mapped_column(String(120))
+    database_user: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    database_type: Mapped[str] = mapped_column(String(32), default="mysql")
+    quota_mb: Mapped[float | None] = mapped_column(Float, nullable=True)
+    used_mb: Mapped[float | None] = mapped_column(Float, nullable=True)
+    remote_access: Mapped[bool] = mapped_column(Boolean, default=False)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    mapped_client_id: Mapped[int | None] = mapped_column(
+        ForeignKey("clients.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+
+    server: Mapped[IspConfigServer] = relationship("IspConfigServer", back_populates="databases")
+    mapped_client: Mapped[Client | None] = relationship("Client")
+
+
+class IspConfigMailDomain(Base):
+    __tablename__ = "ispconfig_mail_domains"
+    __table_args__ = (UniqueConstraint("server_id", "isp_mail_domain_id", name="uq_isp_mail_dom_server_mdid"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    server_id: Mapped[int] = mapped_column(ForeignKey("ispconfig_servers.id", ondelete="CASCADE"), index=True)
+    isp_mail_domain_id: Mapped[int] = mapped_column(Integer)
+    sys_groupid: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    domain: Mapped[str] = mapped_column(String(255), index=True)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    mapped_client_id: Mapped[int | None] = mapped_column(
+        ForeignKey("clients.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+
+    server: Mapped[IspConfigServer] = relationship("IspConfigServer", back_populates="mail_domains")
+    mapped_client: Mapped[Client | None] = relationship("Client")
+
+
+class IspConfigMailbox(Base):
+    __tablename__ = "ispconfig_mailboxes"
+    __table_args__ = (UniqueConstraint("server_id", "isp_mailuser_id", name="uq_isp_mailbox_server_muid"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    server_id: Mapped[int] = mapped_column(ForeignKey("ispconfig_servers.id", ondelete="CASCADE"), index=True)
+    isp_mailuser_id: Mapped[int] = mapped_column(Integer)
+    sys_groupid: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    email: Mapped[str] = mapped_column(String(255), index=True)
+    domain: Mapped[str] = mapped_column(String(255), index=True)
+    name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    quota_mb: Mapped[float | None] = mapped_column(Float, nullable=True)
+    used_mb: Mapped[float | None] = mapped_column(Float, nullable=True)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    autoresponder: Mapped[bool] = mapped_column(Boolean, default=False)
+
+    server: Mapped[IspConfigServer] = relationship("IspConfigServer", back_populates="mailboxes")
+
+
+class IspConfigMailForward(Base):
+    __tablename__ = "ispconfig_mail_forwards"
+    __table_args__ = (
+        UniqueConstraint("server_id", "isp_forwarding_id", "entry_type", name="uq_isp_mail_fwd_server_fid_type"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    server_id: Mapped[int] = mapped_column(ForeignKey("ispconfig_servers.id", ondelete="CASCADE"), index=True)
+    isp_forwarding_id: Mapped[int] = mapped_column(Integer)
+    sys_groupid: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    entry_type: Mapped[str] = mapped_column(String(32), default="forward")  # alias | forward | aliasdomain | catchall
+    source: Mapped[str] = mapped_column(String(255), index=True)
+    destination: Mapped[str] = mapped_column(Text, default="")
+    domain: Mapped[str] = mapped_column(String(255), index=True)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+    server: Mapped[IspConfigServer] = relationship("IspConfigServer", back_populates="mail_forwards")

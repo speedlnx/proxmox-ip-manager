@@ -9,7 +9,7 @@ from fastapi.staticfiles import StaticFiles
 from app.config import settings
 from app.database import Base, SessionLocal, engine
 from app.models import ServiceType
-from app.routers import backup, clients, cloudflare, ip_pools, routers, settings as settings_router, vms
+from app.routers import backup, clients, cloudflare, ip_pools, ispconfig, routers, settings as settings_router, vms
 from app.services.router_config_service import router_monitor_loop
 
 DEFAULT_SERVICE_TYPES = [
@@ -17,6 +17,7 @@ DEFAULT_SERVICE_TYPES = [
     ("Server web e mail", "Hosting web + servizio posta elettronica"),
     ("Server web", "Web server / applicazione web"),
     ("Mailserver", "Server di posta elettronica dedicato"),
+    ("ISPConfig", "Server hosting con pannello ISPConfig 3"),
     ("Database server", "Server database dedicato"),
     ("Reverse proxy", "Proxy inverso / bilanciatore di carico"),
     ("Altro", "Altra tipologia di servizio"),
@@ -29,6 +30,15 @@ def seed_defaults() -> None:
         if db.query(ServiceType).count() == 0:
             for name, desc in DEFAULT_SERVICE_TYPES:
                 db.add(ServiceType(name=name, description=desc, is_default=True))
+            db.commit()
+        elif not db.query(ServiceType).filter(ServiceType.name == "ISPConfig").first():
+            db.add(
+                ServiceType(
+                    name="ISPConfig",
+                    description="Server hosting con pannello ISPConfig 3",
+                    is_default=True,
+                )
+            )
             db.commit()
     finally:
         db.close()
@@ -75,6 +85,7 @@ app.include_router(settings_router.router)
 app.include_router(backup.router)
 app.include_router(cloudflare.router)
 app.include_router(routers.router)
+app.include_router(ispconfig.router)
 
 
 @app.get("/api/health")

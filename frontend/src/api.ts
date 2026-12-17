@@ -8,6 +8,10 @@ import type {
   DnsChangeBatch,
   IntegrationSettings,
   IpSubnet,
+  IspConfigClientSummary,
+  IspConfigServerDetail,
+  IspConfigServerSummary,
+  IspConfigSyncResult,
   PublicIp,
   RouterBatchCheckResult,
   RouterChangeEvent,
@@ -221,4 +225,52 @@ export const api = {
   acknowledgeRouterChanges: (routerId: number) =>
     request<CustomerRouter>(`/api/routers/${routerId}/acknowledge-changes`, { method: 'POST' }),
   listRouterChanges: (routerId: number) => request<RouterChangeEvent[]>(`/api/routers/${routerId}/changes`),
+
+  // ISPConfig
+  listIspConfigServers: () => request<IspConfigServerSummary[]>('/api/ispconfig/servers'),
+  configureIspConfigServer: (
+    vmId: number,
+    body: {
+      api_url: string;
+      username: string;
+      password?: string | null;
+      verify_ssl: boolean;
+      ispconfig_server_id?: number | null;
+      notes?: string | null;
+    },
+  ) => request<IspConfigServerSummary>(`/api/ispconfig/servers/${vmId}/config`, { method: 'PUT', body: JSON.stringify(body) }),
+  testIspConfigServer: (vmId: number) =>
+    request<{ ok: boolean; info: Record<string, unknown> }>(`/api/ispconfig/servers/${vmId}/test`, { method: 'POST' }),
+  syncIspConfigServer: (vmId: number) =>
+    request<IspConfigSyncResult>(`/api/ispconfig/servers/${vmId}/sync`, { method: 'POST' }),
+  syncAllIspConfigServers: () => request<IspConfigSyncResult[]>('/api/ispconfig/sync-all', { method: 'POST' }),
+  getIspConfigServerDetail: (vmId: number) =>
+    request<IspConfigServerDetail>(`/api/ispconfig/servers/${vmId}/detail`),
+  getIspConfigClientSummary: (params?: { client_id?: number; only_active?: boolean }) => {
+    const qs = new URLSearchParams();
+    if (params?.client_id !== undefined) qs.set('client_id', String(params.client_id));
+    if (params?.only_active !== undefined) qs.set('only_active', String(params.only_active));
+    const query = qs.toString();
+    return request<IspConfigClientSummary[]>(`/api/ispconfig/client-summary${query ? `?${query}` : ''}`);
+  },
+  assignIspPanelUserClient: (panelUserId: number, clientId: number | null) =>
+    request<{ ok: boolean }>(`/api/ispconfig/panel-users/${panelUserId}/client`, {
+      method: 'PATCH',
+      body: JSON.stringify({ client_id: clientId }),
+    }),
+  assignIspWebDomainClient: (domainId: number, clientId: number | null) =>
+    request<{ ok: boolean }>(`/api/ispconfig/web-domains/${domainId}/client`, {
+      method: 'PATCH',
+      body: JSON.stringify({ client_id: clientId }),
+    }),
+  assignIspDatabaseClient: (dbId: number, clientId: number | null) =>
+    request<{ ok: boolean }>(`/api/ispconfig/databases/${dbId}/client`, {
+      method: 'PATCH',
+      body: JSON.stringify({ client_id: clientId }),
+    }),
+  assignIspMailDomainClient: (mailDomainId: number, clientId: number | null) =>
+    request<{ ok: boolean }>(`/api/ispconfig/mail-domains/${mailDomainId}/client`, {
+      method: 'PATCH',
+      body: JSON.stringify({ client_id: clientId }),
+    }),
 };

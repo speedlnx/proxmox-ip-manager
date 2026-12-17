@@ -15,6 +15,16 @@ from app.models import (
     DnsChangeItem,
     IntegrationSetting,
     IpSubnet,
+    IspConfigDatabase,
+    IspConfigDbUser,
+    IspConfigFtpUser,
+    IspConfigMailDomain,
+    IspConfigMailForward,
+    IspConfigMailbox,
+    IspConfigPanelUser,
+    IspConfigServer,
+    IspConfigShellUser,
+    IspConfigWebDomain,
     PublicIp,
     RouterChangeEvent,
     RouterConfigBackup,
@@ -57,6 +67,16 @@ class BackupData(BaseModel):
     customer_routers: list[dict[str, Any]] = Field(default_factory=list)
     router_config_backups: list[dict[str, Any]] = Field(default_factory=list)
     router_change_events: list[dict[str, Any]] = Field(default_factory=list)
+    ispconfig_servers: list[dict[str, Any]] = Field(default_factory=list)
+    ispconfig_panel_users: list[dict[str, Any]] = Field(default_factory=list)
+    ispconfig_web_domains: list[dict[str, Any]] = Field(default_factory=list)
+    ispconfig_ftp_users: list[dict[str, Any]] = Field(default_factory=list)
+    ispconfig_shell_users: list[dict[str, Any]] = Field(default_factory=list)
+    ispconfig_db_users: list[dict[str, Any]] = Field(default_factory=list)
+    ispconfig_databases: list[dict[str, Any]] = Field(default_factory=list)
+    ispconfig_mail_domains: list[dict[str, Any]] = Field(default_factory=list)
+    ispconfig_mailboxes: list[dict[str, Any]] = Field(default_factory=list)
+    ispconfig_mail_forwards: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class BackupPayload(BaseModel):
@@ -293,6 +313,168 @@ def export_backup(db: Session = Depends(get_db)):
                 }
                 for row in db.query(RouterChangeEvent).order_by(RouterChangeEvent.id.asc()).all()
             ],
+            "ispconfig_servers": [
+                {
+                    "id": row.id,
+                    "vm_id": row.vm_id,
+                    "api_url": row.api_url,
+                    "username": row.username,
+                    "password": row.password,
+                    "verify_ssl": row.verify_ssl,
+                    "ispconfig_server_id": row.ispconfig_server_id,
+                    "last_sync_at": _dt_to_iso(row.last_sync_at),
+                    "last_sync_status": row.last_sync_status,
+                    "last_error": row.last_error,
+                    "disk_stats_json": row.disk_stats_json,
+                    "total_web_used_mb": row.total_web_used_mb,
+                    "total_web_quota_mb": row.total_web_quota_mb,
+                    "total_db_used_mb": row.total_db_used_mb,
+                    "total_db_quota_mb": row.total_db_quota_mb,
+                    "total_mail_used_mb": row.total_mail_used_mb,
+                    "total_mail_quota_mb": row.total_mail_quota_mb,
+                    "notes": row.notes,
+                    "created_at": _dt_to_iso(row.created_at),
+                    "updated_at": _dt_to_iso(row.updated_at),
+                }
+                for row in db.query(IspConfigServer).order_by(IspConfigServer.id.asc()).all()
+            ],
+            "ispconfig_panel_users": [
+                {
+                    "id": row.id,
+                    "server_id": row.server_id,
+                    "isp_client_id": row.isp_client_id,
+                    "sys_groupid": row.sys_groupid,
+                    "username": row.username,
+                    "company_name": row.company_name,
+                    "contact_name": row.contact_name,
+                    "email": row.email,
+                    "active": row.active,
+                    "mapped_client_id": row.mapped_client_id,
+                }
+                for row in db.query(IspConfigPanelUser).order_by(IspConfigPanelUser.id.asc()).all()
+            ],
+            "ispconfig_web_domains": [
+                {
+                    "id": row.id,
+                    "server_id": row.server_id,
+                    "isp_domain_id": row.isp_domain_id,
+                    "sys_groupid": row.sys_groupid,
+                    "domain": row.domain,
+                    "domain_type": row.domain_type,
+                    "ip_address": row.ip_address,
+                    "php_mode": row.php_mode,
+                    "ssl_enabled": row.ssl_enabled,
+                    "letsencrypt_enabled": row.letsencrypt_enabled,
+                    "hd_quota_mb": row.hd_quota_mb,
+                    "used_mb": row.used_mb,
+                    "traffic_quota_mb": row.traffic_quota_mb,
+                    "active": row.active,
+                    "mapped_client_id": row.mapped_client_id,
+                }
+                for row in db.query(IspConfigWebDomain).order_by(IspConfigWebDomain.id.asc()).all()
+            ],
+            "ispconfig_ftp_users": [
+                {
+                    "id": row.id,
+                    "server_id": row.server_id,
+                    "isp_ftp_id": row.isp_ftp_id,
+                    "sys_groupid": row.sys_groupid,
+                    "parent_domain_id": row.parent_domain_id,
+                    "parent_domain_name": row.parent_domain_name,
+                    "username": row.username,
+                    "directory": row.directory,
+                    "quota_mb": row.quota_mb,
+                    "active": row.active,
+                }
+                for row in db.query(IspConfigFtpUser).order_by(IspConfigFtpUser.id.asc()).all()
+            ],
+            "ispconfig_shell_users": [
+                {
+                    "id": row.id,
+                    "server_id": row.server_id,
+                    "isp_shell_id": row.isp_shell_id,
+                    "sys_groupid": row.sys_groupid,
+                    "parent_domain_id": row.parent_domain_id,
+                    "parent_domain_name": row.parent_domain_name,
+                    "username": row.username,
+                    "chroot": row.chroot,
+                    "directory": row.directory,
+                    "quota_mb": row.quota_mb,
+                    "active": row.active,
+                }
+                for row in db.query(IspConfigShellUser).order_by(IspConfigShellUser.id.asc()).all()
+            ],
+            "ispconfig_db_users": [
+                {
+                    "id": row.id,
+                    "server_id": row.server_id,
+                    "isp_db_user_id": row.isp_db_user_id,
+                    "sys_groupid": row.sys_groupid,
+                    "username": row.username,
+                }
+                for row in db.query(IspConfigDbUser).order_by(IspConfigDbUser.id.asc()).all()
+            ],
+            "ispconfig_databases": [
+                {
+                    "id": row.id,
+                    "server_id": row.server_id,
+                    "isp_database_id": row.isp_database_id,
+                    "sys_groupid": row.sys_groupid,
+                    "parent_domain_id": row.parent_domain_id,
+                    "parent_domain_name": row.parent_domain_name,
+                    "database_name": row.database_name,
+                    "database_user": row.database_user,
+                    "database_type": row.database_type,
+                    "quota_mb": row.quota_mb,
+                    "used_mb": row.used_mb,
+                    "remote_access": row.remote_access,
+                    "active": row.active,
+                    "mapped_client_id": row.mapped_client_id,
+                }
+                for row in db.query(IspConfigDatabase).order_by(IspConfigDatabase.id.asc()).all()
+            ],
+            "ispconfig_mail_domains": [
+                {
+                    "id": row.id,
+                    "server_id": row.server_id,
+                    "isp_mail_domain_id": row.isp_mail_domain_id,
+                    "sys_groupid": row.sys_groupid,
+                    "domain": row.domain,
+                    "active": row.active,
+                    "mapped_client_id": row.mapped_client_id,
+                }
+                for row in db.query(IspConfigMailDomain).order_by(IspConfigMailDomain.id.asc()).all()
+            ],
+            "ispconfig_mailboxes": [
+                {
+                    "id": row.id,
+                    "server_id": row.server_id,
+                    "isp_mailuser_id": row.isp_mailuser_id,
+                    "sys_groupid": row.sys_groupid,
+                    "email": row.email,
+                    "domain": row.domain,
+                    "name": row.name,
+                    "quota_mb": row.quota_mb,
+                    "used_mb": row.used_mb,
+                    "active": row.active,
+                    "autoresponder": row.autoresponder,
+                }
+                for row in db.query(IspConfigMailbox).order_by(IspConfigMailbox.id.asc()).all()
+            ],
+            "ispconfig_mail_forwards": [
+                {
+                    "id": row.id,
+                    "server_id": row.server_id,
+                    "isp_forwarding_id": row.isp_forwarding_id,
+                    "sys_groupid": row.sys_groupid,
+                    "entry_type": row.entry_type,
+                    "source": row.source,
+                    "destination": row.destination,
+                    "domain": row.domain,
+                    "active": row.active,
+                }
+                for row in db.query(IspConfigMailForward).order_by(IspConfigMailForward.id.asc()).all()
+            ],
         },
     }
     filename = f"proxmox-ip-manager-backup-{now.strftime('%Y%m%d-%H%M%S')}.json"
@@ -310,6 +492,16 @@ def restore_backup(payload: BackupPayload, db: Session = Depends(get_db)):
     data = payload.data
     try:
         # Delete in reverse foreign-key order
+        db.query(IspConfigMailForward).delete()
+        db.query(IspConfigMailbox).delete()
+        db.query(IspConfigMailDomain).delete()
+        db.query(IspConfigDatabase).delete()
+        db.query(IspConfigDbUser).delete()
+        db.query(IspConfigShellUser).delete()
+        db.query(IspConfigFtpUser).delete()
+        db.query(IspConfigWebDomain).delete()
+        db.query(IspConfigPanelUser).delete()
+        db.query(IspConfigServer).delete()
         db.query(RouterChangeEvent).delete()
         db.query(RouterConfigBackup).delete()
         db.query(CustomerRouter).delete()
@@ -576,6 +768,52 @@ def restore_backup(payload: BackupPayload, db: Session = Depends(get_db)):
                 )
             )
 
+        for row in data.ispconfig_servers:
+            db.add(
+                IspConfigServer(
+                    id=row.get("id"),
+                    vm_id=row["vm_id"],
+                    api_url=row.get("api_url", ""),
+                    username=row.get("username", ""),
+                    password=row.get("password", ""),
+                    verify_ssl=bool(row.get("verify_ssl", False)),
+                    ispconfig_server_id=row.get("ispconfig_server_id"),
+                    last_sync_at=_iso_to_dt(row.get("last_sync_at")),
+                    last_sync_status=row.get("last_sync_status", "never"),
+                    last_error=row.get("last_error"),
+                    disk_stats_json=row.get("disk_stats_json"),
+                    total_web_used_mb=float(row.get("total_web_used_mb", 0.0)),
+                    total_web_quota_mb=float(row.get("total_web_quota_mb", 0.0)),
+                    total_db_used_mb=float(row.get("total_db_used_mb", 0.0)),
+                    total_db_quota_mb=float(row.get("total_db_quota_mb", 0.0)),
+                    total_mail_used_mb=float(row.get("total_mail_used_mb", 0.0)),
+                    total_mail_quota_mb=float(row.get("total_mail_quota_mb", 0.0)),
+                    notes=row.get("notes"),
+                    created_at=_iso_to_dt(row.get("created_at")) or datetime.now(timezone.utc),
+                    updated_at=_iso_to_dt(row.get("updated_at")) or datetime.now(timezone.utc),
+                )
+            )
+        db.flush()
+
+        for row in data.ispconfig_panel_users:
+            db.add(IspConfigPanelUser(**row))
+        for row in data.ispconfig_web_domains:
+            db.add(IspConfigWebDomain(**row))
+        for row in data.ispconfig_ftp_users:
+            db.add(IspConfigFtpUser(**row))
+        for row in data.ispconfig_shell_users:
+            db.add(IspConfigShellUser(**row))
+        for row in data.ispconfig_db_users:
+            db.add(IspConfigDbUser(**row))
+        for row in data.ispconfig_databases:
+            db.add(IspConfigDatabase(**row))
+        for row in data.ispconfig_mail_domains:
+            db.add(IspConfigMailDomain(**row))
+        for row in data.ispconfig_mailboxes:
+            db.add(IspConfigMailbox(**row))
+        for row in data.ispconfig_mail_forwards:
+            db.add(IspConfigMailForward(**row))
+
         db.commit()
     except Exception as exc:
         db.rollback()
@@ -591,6 +829,8 @@ def restore_backup(payload: BackupPayload, db: Session = Depends(get_db)):
         "audit_logs": len(data.audit_logs),
         "customer_routers": len(data.customer_routers),
         "router_config_backups": len(data.router_config_backups),
+        "ispconfig_servers": len(data.ispconfig_servers),
+        "ispconfig_web_domains": len(data.ispconfig_web_domains),
     }
     log_audit(
         db,
