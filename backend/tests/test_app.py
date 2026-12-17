@@ -1,7 +1,12 @@
 import os
+import shutil
+import tempfile
 from unittest.mock import AsyncMock, MagicMock, patch
 
+_TEST_BACKUPS_DIR = tempfile.mkdtemp(prefix="pve_router_backups_")
 os.environ["DATABASE_URL"] = "sqlite:///./test_proxmox_manager.db"
+os.environ["ROUTER_MONITOR_ENABLED"] = "false"
+os.environ["ROUTER_BACKUPS_DIR"] = _TEST_BACKUPS_DIR
 
 import pytest
 from fastapi.testclient import TestClient
@@ -11,6 +16,7 @@ from app.main import app, seed_defaults
 from app.services.fattureincloud_service import FicClientInfo
 from app.services.mikrotik_service import MikrotikAssignmentResult
 from app.services.proxmox_service import ProxmoxVmInfo
+from app.services.router_config_service import MikrotikConfigSnapshot, hash_config_text, normalize_mikrotik_sections
 
 
 @pytest.fixture(autouse=True)
@@ -20,6 +26,9 @@ def clean_db():
     seed_defaults()
     yield
     Base.metadata.drop_all(bind=engine)
+    if os.path.isdir(_TEST_BACKUPS_DIR):
+        shutil.rmtree(_TEST_BACKUPS_DIR, ignore_errors=True)
+        os.makedirs(_TEST_BACKUPS_DIR, exist_ok=True)
 
 
 def test_full_lifecycle_proxmox_fic_ip_mikrotik_archive():
@@ -770,3 +779,207 @@ def test_mikrotik_remove_fallback_by_comment_api_and_rest():
     assert "https://192.168.88.1/rest/ip/address/*RA1" in deleted_urls
     assert "https://192.168.88.1/rest/ip/firewall/nat/*RN1" in deleted_urls
     assert "https://192.168.88.1/rest/ip/firewall/nat/*RN2" in deleted_urls
+
+
+def test_mikrotik_config_normalization_ignores_volatile_and_dynamic():
+    sections_a = {
+        "/system/identity": [{"name": "Cliente-R1"}],
+        "/ip/address": [
+            {"id": "*1", "address": "192.168.88.1/24", "interface": "bridge", "dynamic": "false"},
+            {"id": "*2", "address": "10.99.0.1/32", "interface": "ovpn-in", "dynamic": "true"},
+        ],
+        "/interface": [
+            {"id": "*A", "name": "ether1", "tx-byte": "100", "rx-byte": "200", "uptime": "1h"},
+        ],
+    }
+    sections_b = {
+        "/system/identity": [{"name": "Cliente-R1"}],
+        "/ip/address": [
+            {"id": "*99", "address": "192.168.88.1/24", "interface": "bridge", "dynamic": False},
+        ],
+        "/interface": [
+            {"id": "*Z", "name": "ether1", "tx-byte": "999999", "rx-byte": "888888", "uptime": "25d"},
+        ],
+    }
+    text_a = normalize_mikrotik_sections(sections_a, identity="Cliente-R1", firmware_version="7.16")
+    text_b = normalize_mikrotik_sections(sections_b, identity="Cliente-R1", firmware_version="7.16")
+    assert text_a == text_b
+    assert "10.99.0.1/32" not in text_a
+    assert "tx-byte" not in text_a
+
+
+def test_customer_routers_lifecycle_mikrotik_backup_diff_triggers_and_ubiquiti():
+    with TestClient(app) as client:
+        # Create MikroTik router & Ubiquiti router
+        mk_res = client.post(
+            "/api/routers",
+            json={
+                "name": "MikroTik Sede Acme",
+                "vendor": "mikrotik",
+                "model": "RB5009UG+S+",
+                "location": "Milano",
+                "management_host": "192.168.88.1",
+                "management_port": 8728,
+                "api_protocol": "routeros_api",
+                "username": "admin",
+                "password": "secret-password",
+                "wan_ip": "93.1.2.3",
+                "lan_subnet": "192.168.88.0/24",
+                "auto_check_enabled": True,
+                "check_interval_minutes": 30,
+                "auto_save_on_change": False,
+            },
+        )
+        assert mk_res.status_code == 201, mk_res.text
+        mk = mk_res.json()
+        assert mk["has_password"] is True
+        assert "password" not in mk
+
+        ub_res = client.post(
+            "/api/routers",
+            json={
+                "name": "UniFi Dream Machine Beta",
+                "vendor": "ubiquiti",
+                "model": "UDM Pro",
+                "management_host": "10.20.0.1",
+                "api_protocol": "unifi_api",
+                "wan_ip": "93.4.5.6",
+            },
+        )
+        assert ub_res.status_code == 201, ub_res.text
+        ub = ub_res.json()
+        assert ub["vendor"] == "ubiquiti"
+
+        stats = client.get("/api/dashboard/stats").json()
+        assert stats["total_routers"] == 2
+        assert stats["mikrotik_routers"] == 1
+        assert stats["ubiquiti_routers"] == 1
+        assert stats["routers_with_changes"] == 0
+
+        # Manual backup for Ubiquiti
+        ub_bk = client.post(
+            f"/api/routers/{ub['id']}/backups/manual",
+            json={"config_text": '{"hostname":"udm-beta","wan":"93.4.5.6"}', "notes": "Export iniziale"},
+        )
+        assert ub_bk.status_code == 201
+        assert ub_bk.json()["version"] == 1
+
+        # 1st check on MikroTik creates initial backup v1 + local file on disk
+        snap_v1_text = "# MikroTik\n/ip/address\n  address=192.168.88.1/24 interface=bridge\n"
+        snap_v1 = MikrotikConfigSnapshot(
+            identity="Acme-R1",
+            firmware_version="7.16.1",
+            board_name="RB5009UG+S+",
+            config_text=snap_v1_text,
+            config_hash=hash_config_text(snap_v1_text),
+            sections_read=10,
+        )
+        with patch(
+            "app.services.router_config_service.MikrotikConfigReader.fetch_config_snapshot",
+            return_value=snap_v1,
+        ):
+            chk1 = client.post(f"/api/routers/{mk['id']}/check-config")
+            assert chk1.status_code == 200
+            d1 = chk1.json()
+            assert d1["status"] == "initial_backup"
+            assert d1["changed"] is False
+            assert d1["backup_created"]["version"] == 1
+            local_file = d1["backup_created"]["local_file_path"]
+            assert local_file and os.path.isfile(local_file)
+
+        # Download local backup file
+        dl = client.get(f"/api/routers/{mk['id']}/backups/{d1['backup_created']['id']}/download")
+        assert dl.status_code == 200
+        assert "192.168.88.1/24" in dl.text
+
+        # 2nd check with unchanged config
+        with patch(
+            "app.services.router_config_service.MikrotikConfigReader.fetch_config_snapshot",
+            return_value=snap_v1,
+        ):
+            chk2 = client.post(f"/api/routers/{mk['id']}/check-config")
+            assert chk2.status_code == 200
+            assert chk2.json()["status"] == "unchanged"
+
+        # 3rd check via API trigger detects config drift
+        snap_v2_text = (
+            "# MikroTik\n"
+            "/ip/address\n"
+            "  address=192.168.88.1/24 interface=bridge\n"
+            "/ip/firewall/filter\n"
+            "  action=drop chain=input comment=\"Block test\"\n"
+        )
+        snap_v2 = MikrotikConfigSnapshot(
+            identity="Acme-R1",
+            firmware_version="7.16.1",
+            board_name="RB5009UG+S+",
+            config_text=snap_v2_text,
+            config_hash=hash_config_text(snap_v2_text),
+            sections_read=11,
+        )
+        with patch(
+            "app.services.router_config_service.MikrotikConfigReader.fetch_config_snapshot",
+            return_value=snap_v2,
+        ):
+            trig = client.post(f"/api/routers/{mk['id']}/trigger-check")
+            assert trig.status_code == 200
+            td = trig.json()
+            assert td["status"] == "changed"
+            assert td["changed"] is True
+            assert "+2 / -0" in td["diff_summary"]
+            assert "+/ip/firewall/filter" in td["diff_text"]
+            assert td["change_event"]["trigger_type"] == "api_trigger"
+
+        stats_changed = client.get("/api/dashboard/stats").json()
+        assert stats_changed["routers_with_changes"] == 1
+
+        # Accept detected changes -> saves backup v2 and clears alert
+        acc = client.post(f"/api/routers/{mk['id']}/accept-changes")
+        assert acc.status_code == 200
+        assert acc.json()["version"] == 2
+
+        stats_clean = client.get("/api/dashboard/stats").json()
+        assert stats_clean["routers_with_changes"] == 0
+
+        # Diff between v1 and v2
+        bks = client.get(f"/api/routers/{mk['id']}/backups").json()
+        assert len(bks) == 2
+        diff_res = client.get(
+            f"/api/routers/{mk['id']}/backups/diff?from_id={bks[1]['id']}&to_id={bks[0]['id']}"
+        ).json()
+        assert diff_res["changed"] is True
+        assert diff_res["added_lines"] == 2
+
+        # Batch trigger with auto_save_on_change=True on v3
+        snap_v3_text = snap_v2_text + "  action=accept chain=forward\n"
+        snap_v3 = MikrotikConfigSnapshot(
+            identity="Acme-R1",
+            firmware_version="7.16.2",
+            board_name="RB5009UG+S+",
+            config_text=snap_v3_text,
+            config_hash=hash_config_text(snap_v3_text),
+            sections_read=11,
+        )
+        with patch(
+            "app.services.router_config_service.MikrotikConfigReader.fetch_config_snapshot",
+            return_value=snap_v3,
+        ):
+            batch_trig = client.post(
+                "/api/routers/triggers/run",
+                json={"only_auto_enabled": True, "save_if_changed": True},
+            )
+            assert batch_trig.status_code == 200
+            bt = batch_trig.json()
+            assert bt["checked"] == 1
+            assert bt["changed"] == 1
+            assert bt["results"][0]["backup_created"]["version"] == 3
+
+        # Backup export & restore includes customer routers and backups
+        exported = client.get("/api/backup/export").json()
+        assert len(exported["data"]["customer_routers"]) == 2
+        assert len(exported["data"]["router_config_backups"]) == 4
+
+        restore_res = client.post("/api/backup/restore", json=exported)
+        assert restore_res.status_code == 200
+        assert restore_res.json()["restored"]["customer_routers"] == 2
+        assert restore_res.json()["restored"]["router_config_backups"] == 4

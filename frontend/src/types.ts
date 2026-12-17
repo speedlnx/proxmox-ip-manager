@@ -96,6 +96,10 @@ export interface DashboardStats {
   available_public_ips: number;
   assigned_public_ips: number;
   reserved_public_ips: number;
+  total_routers: number;
+  mikrotik_routers: number;
+  ubiquiti_routers: number;
+  routers_with_changes: number;
 }
 
 export interface IntegrationSettings {
@@ -164,4 +168,135 @@ export interface DnsChangeBatch {
   rolled_back_at: string | null;
   created_at: string;
   items: DnsChangeItem[];
+}
+
+export type RouterVendor = 'mikrotik' | 'ubiquiti';
+export type RouterProtocol = 'routeros_api' | 'routeros_rest' | 'unifi_api' | 'ssh' | 'manual';
+
+export interface CustomerRouter {
+  id: number;
+  name: string;
+  vendor: RouterVendor;
+  model: string | null;
+  client_id: number | null;
+  client_name: string | null;
+  location: string | null;
+  management_host: string;
+  management_port: number;
+  api_protocol: RouterProtocol;
+  use_ssl: boolean;
+  verify_ssl: boolean;
+  rest_url: string | null;
+  username: string | null;
+  has_password: boolean;
+  wan_ip: string | null;
+  lan_subnet: string | null;
+  serial_number: string | null;
+  firmware_version: string | null;
+  notes: string | null;
+  auto_check_enabled: boolean;
+  check_interval_minutes: number;
+  auto_save_on_change: boolean;
+  webhook_url: string | null;
+  last_check_at: string | null;
+  last_backup_at: string | null;
+  last_check_status: 'never' | 'ok' | 'changed' | 'error';
+  last_error: string | null;
+  has_unacknowledged_changes: boolean;
+  latest_diff_summary: string | null;
+  latest_diff_text: string | null;
+  latest_live_hash: string | null;
+  backups_count: number;
+  latest_backup_version: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CustomerRouterPayload {
+  name: string;
+  vendor: RouterVendor;
+  model?: string | null;
+  client_id?: number | null;
+  location?: string | null;
+  management_host: string;
+  management_port: number;
+  api_protocol: RouterProtocol;
+  use_ssl: boolean;
+  verify_ssl: boolean;
+  rest_url?: string | null;
+  username?: string | null;
+  password?: string | null;
+  wan_ip?: string | null;
+  lan_subnet?: string | null;
+  serial_number?: string | null;
+  firmware_version?: string | null;
+  notes?: string | null;
+  auto_check_enabled: boolean;
+  check_interval_minutes: number;
+  auto_save_on_change: boolean;
+  webhook_url?: string | null;
+}
+
+export interface RouterConfigBackup {
+  id: number;
+  router_id: number;
+  version: number;
+  source: string;
+  config_format: string;
+  config_hash: string;
+  local_file_path: string | null;
+  firmware_version: string | null;
+  identity: string | null;
+  notes: string | null;
+  created_at: string;
+}
+
+export interface RouterConfigBackupDetail extends RouterConfigBackup {
+  config_text: string;
+}
+
+export interface RouterChangeEvent {
+  id: number;
+  router_id: number;
+  previous_backup_id: number | null;
+  new_backup_id: number | null;
+  trigger_type: string;
+  previous_hash: string;
+  current_hash: string;
+  added_lines: number;
+  removed_lines: number;
+  diff_text: string;
+  acknowledged: boolean;
+  acknowledged_at: string | null;
+  detected_at: string;
+}
+
+export interface RouterCheckResult {
+  router: CustomerRouter;
+  status: 'initial_backup' | 'unchanged' | 'changed' | 'error';
+  changed: boolean;
+  backup_created: RouterConfigBackup | null;
+  change_event: RouterChangeEvent | null;
+  diff_summary: string | null;
+  diff_text: string | null;
+  error: string | null;
+}
+
+export interface RouterBatchCheckResult {
+  checked: number;
+  unchanged: number;
+  changed: number;
+  initialized: number;
+  errors: number;
+  results: RouterCheckResult[];
+}
+
+export interface RouterDiffResult {
+  from_label: string;
+  to_label: string;
+  changed: boolean;
+  added_lines: number;
+  removed_lines: number;
+  summary: string;
+  diff_text: string;
 }

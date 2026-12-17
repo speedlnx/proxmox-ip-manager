@@ -10,14 +10,18 @@ from app.models import (
     AuditLog,
     Client,
     CloudflareDnsRecord,
+    CustomerRouter,
     DnsChangeBatch,
     DnsChangeItem,
     IntegrationSetting,
     IpSubnet,
     PublicIp,
+    RouterChangeEvent,
+    RouterConfigBackup,
     ServiceType,
     VirtualMachine,
 )
+from app.services.router_config_service import save_local_backup_file
 from app.services.settings_service import log_audit
 
 router = APIRouter(prefix="/api/backup", tags=["Backup & Restore"])
@@ -50,6 +54,9 @@ class BackupData(BaseModel):
     cloudflare_dns_records: list[dict[str, Any]] = Field(default_factory=list)
     dns_change_batches: list[dict[str, Any]] = Field(default_factory=list)
     dns_change_items: list[dict[str, Any]] = Field(default_factory=list)
+    customer_routers: list[dict[str, Any]] = Field(default_factory=list)
+    router_config_backups: list[dict[str, Any]] = Field(default_factory=list)
+    router_change_events: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class BackupPayload(BaseModel):
@@ -212,6 +219,80 @@ def export_backup(db: Session = Depends(get_db)):
                 }
                 for row in db.query(DnsChangeItem).order_by(DnsChangeItem.id.asc()).all()
             ],
+            "customer_routers": [
+                {
+                    "id": row.id,
+                    "name": row.name,
+                    "vendor": row.vendor,
+                    "model": row.model,
+                    "client_id": row.client_id,
+                    "location": row.location,
+                    "management_host": row.management_host,
+                    "management_port": row.management_port,
+                    "api_protocol": row.api_protocol,
+                    "use_ssl": row.use_ssl,
+                    "verify_ssl": row.verify_ssl,
+                    "rest_url": row.rest_url,
+                    "username": row.username,
+                    "password": row.password,
+                    "wan_ip": row.wan_ip,
+                    "lan_subnet": row.lan_subnet,
+                    "serial_number": row.serial_number,
+                    "firmware_version": row.firmware_version,
+                    "notes": row.notes,
+                    "auto_check_enabled": row.auto_check_enabled,
+                    "check_interval_minutes": row.check_interval_minutes,
+                    "auto_save_on_change": row.auto_save_on_change,
+                    "webhook_url": row.webhook_url,
+                    "last_check_at": _dt_to_iso(row.last_check_at),
+                    "last_backup_at": _dt_to_iso(row.last_backup_at),
+                    "last_check_status": row.last_check_status,
+                    "last_error": row.last_error,
+                    "has_unacknowledged_changes": row.has_unacknowledged_changes,
+                    "latest_diff_summary": row.latest_diff_summary,
+                    "latest_diff_text": row.latest_diff_text,
+                    "latest_live_config": row.latest_live_config,
+                    "latest_live_hash": row.latest_live_hash,
+                    "created_at": _dt_to_iso(row.created_at),
+                    "updated_at": _dt_to_iso(row.updated_at),
+                }
+                for row in db.query(CustomerRouter).order_by(CustomerRouter.id.asc()).all()
+            ],
+            "router_config_backups": [
+                {
+                    "id": row.id,
+                    "router_id": row.router_id,
+                    "version": row.version,
+                    "source": row.source,
+                    "config_format": row.config_format,
+                    "config_hash": row.config_hash,
+                    "config_text": row.config_text,
+                    "local_file_path": row.local_file_path,
+                    "firmware_version": row.firmware_version,
+                    "identity": row.identity,
+                    "notes": row.notes,
+                    "created_at": _dt_to_iso(row.created_at),
+                }
+                for row in db.query(RouterConfigBackup).order_by(RouterConfigBackup.id.asc()).all()
+            ],
+            "router_change_events": [
+                {
+                    "id": row.id,
+                    "router_id": row.router_id,
+                    "previous_backup_id": row.previous_backup_id,
+                    "new_backup_id": row.new_backup_id,
+                    "trigger_type": row.trigger_type,
+                    "previous_hash": row.previous_hash,
+                    "current_hash": row.current_hash,
+                    "added_lines": row.added_lines,
+                    "removed_lines": row.removed_lines,
+                    "diff_text": row.diff_text,
+                    "acknowledged": row.acknowledged,
+                    "acknowledged_at": _dt_to_iso(row.acknowledged_at),
+                    "detected_at": _dt_to_iso(row.detected_at),
+                }
+                for row in db.query(RouterChangeEvent).order_by(RouterChangeEvent.id.asc()).all()
+            ],
         },
     }
     filename = f"proxmox-ip-manager-backup-{now.strftime('%Y%m%d-%H%M%S')}.json"
@@ -229,6 +310,9 @@ def restore_backup(payload: BackupPayload, db: Session = Depends(get_db)):
     data = payload.data
     try:
         # Delete in reverse foreign-key order
+        db.query(RouterChangeEvent).delete()
+        db.query(RouterConfigBackup).delete()
+        db.query(CustomerRouter).delete()
         db.query(DnsChangeItem).delete()
         db.query(DnsChangeBatch).delete()
         db.query(CloudflareDnsRecord).delete()
@@ -401,6 +485,97 @@ def restore_backup(payload: BackupPayload, db: Session = Depends(get_db)):
                 )
             )
 
+        router_vendors: dict[int, str] = {}
+        for row in data.customer_routers:
+            r_obj = CustomerRouter(
+                id=row.get("id"),
+                name=row["name"],
+                vendor=row.get("vendor", "mikrotik"),
+                model=row.get("model"),
+                client_id=row.get("client_id"),
+                location=row.get("location"),
+                management_host=row.get("management_host", ""),
+                management_port=int(row.get("management_port", 8728)),
+                api_protocol=row.get("api_protocol", "routeros_api"),
+                use_ssl=bool(row.get("use_ssl", False)),
+                verify_ssl=bool(row.get("verify_ssl", False)),
+                rest_url=row.get("rest_url"),
+                username=row.get("username"),
+                password=row.get("password"),
+                wan_ip=row.get("wan_ip"),
+                lan_subnet=row.get("lan_subnet"),
+                serial_number=row.get("serial_number"),
+                firmware_version=row.get("firmware_version"),
+                notes=row.get("notes"),
+                auto_check_enabled=bool(row.get("auto_check_enabled", False)),
+                check_interval_minutes=int(row.get("check_interval_minutes", 60)),
+                auto_save_on_change=bool(row.get("auto_save_on_change", False)),
+                webhook_url=row.get("webhook_url"),
+                last_check_at=_iso_to_dt(row.get("last_check_at")),
+                last_backup_at=_iso_to_dt(row.get("last_backup_at")),
+                last_check_status=row.get("last_check_status", "never"),
+                last_error=row.get("last_error"),
+                has_unacknowledged_changes=bool(row.get("has_unacknowledged_changes", False)),
+                latest_diff_summary=row.get("latest_diff_summary"),
+                latest_diff_text=row.get("latest_diff_text"),
+                latest_live_config=row.get("latest_live_config"),
+                latest_live_hash=row.get("latest_live_hash"),
+                created_at=_iso_to_dt(row.get("created_at")) or datetime.now(timezone.utc),
+                updated_at=_iso_to_dt(row.get("updated_at")) or datetime.now(timezone.utc),
+            )
+            db.add(r_obj)
+            if row.get("id") is not None:
+                router_vendors[int(row["id"])] = r_obj.vendor
+        db.flush()
+
+        for row in data.router_config_backups:
+            created_at = _iso_to_dt(row.get("created_at")) or datetime.now(timezone.utc)
+            r_id = int(row["router_id"])
+            ext = "rsc" if router_vendors.get(r_id) == "mikrotik" else "cfg"
+            local_path = save_local_backup_file(
+                router_id=r_id,
+                version=int(row["version"]),
+                config_text=row["config_text"],
+                created_at=created_at,
+                extension=ext,
+            )
+            db.add(
+                RouterConfigBackup(
+                    id=row.get("id"),
+                    router_id=r_id,
+                    version=int(row["version"]),
+                    source=row.get("source", "manual"),
+                    config_format=row.get("config_format", "routeros_api_snapshot"),
+                    config_hash=row["config_hash"],
+                    config_text=row["config_text"],
+                    local_file_path=local_path,
+                    firmware_version=row.get("firmware_version"),
+                    identity=row.get("identity"),
+                    notes=row.get("notes"),
+                    created_at=created_at,
+                )
+            )
+        db.flush()
+
+        for row in data.router_change_events:
+            db.add(
+                RouterChangeEvent(
+                    id=row.get("id"),
+                    router_id=row["router_id"],
+                    previous_backup_id=row.get("previous_backup_id"),
+                    new_backup_id=row.get("new_backup_id"),
+                    trigger_type=row.get("trigger_type", "manual"),
+                    previous_hash=row["previous_hash"],
+                    current_hash=row["current_hash"],
+                    added_lines=int(row.get("added_lines", 0)),
+                    removed_lines=int(row.get("removed_lines", 0)),
+                    diff_text=row["diff_text"],
+                    acknowledged=bool(row.get("acknowledged", False)),
+                    acknowledged_at=_iso_to_dt(row.get("acknowledged_at")),
+                    detected_at=_iso_to_dt(row.get("detected_at")) or datetime.now(timezone.utc),
+                )
+            )
+
         db.commit()
     except Exception as exc:
         db.rollback()
@@ -414,6 +589,8 @@ def restore_backup(payload: BackupPayload, db: Session = Depends(get_db)):
         "virtual_machines": len(data.virtual_machines),
         "public_ips": len(data.public_ips),
         "audit_logs": len(data.audit_logs),
+        "customer_routers": len(data.customer_routers),
+        "router_config_backups": len(data.router_config_backups),
     }
     log_audit(
         db,

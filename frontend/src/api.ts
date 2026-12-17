@@ -2,11 +2,19 @@ import type {
   AuditLog,
   Client,
   CloudflareDnsRecord,
+  CustomerRouter,
+  CustomerRouterPayload,
   DashboardStats,
   DnsChangeBatch,
   IntegrationSettings,
   IpSubnet,
   PublicIp,
+  RouterBatchCheckResult,
+  RouterChangeEvent,
+  RouterCheckResult,
+  RouterConfigBackup,
+  RouterConfigBackupDetail,
+  RouterDiffResult,
   ServiceType,
   VirtualMachine,
 } from './types';
@@ -163,4 +171,54 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  // Customer Routers
+  listRouters: (params?: { vendor?: string; client_id?: number; search?: string; only_changed?: boolean }) => {
+    const qs = new URLSearchParams();
+    if (params?.vendor) qs.set('vendor', params.vendor);
+    if (params?.client_id !== undefined) qs.set('client_id', String(params.client_id));
+    if (params?.search) qs.set('search', params.search);
+    if (params?.only_changed) qs.set('only_changed', 'true');
+    const query = qs.toString();
+    return request<CustomerRouter[]>(`/api/routers${query ? `?${query}` : ''}`);
+  },
+  createRouter: (body: CustomerRouterPayload) =>
+    request<CustomerRouter>('/api/routers', { method: 'POST', body: JSON.stringify(body) }),
+  updateRouter: (routerId: number, body: Partial<CustomerRouterPayload>) =>
+    request<CustomerRouter>(`/api/routers/${routerId}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteRouter: (routerId: number) => request<void>(`/api/routers/${routerId}`, { method: 'DELETE' }),
+  testRouter: (routerId: number) =>
+    request<{ ok: boolean; info: Record<string, unknown> }>(`/api/routers/${routerId}/test`, { method: 'POST' }),
+  backupRouterLive: (routerId: number) =>
+    request<RouterConfigBackupDetail>(`/api/routers/${routerId}/backup`, { method: 'POST' }),
+  createManualRouterBackup: (routerId: number, body: { config_text: string; notes?: string | null }) =>
+    request<RouterConfigBackupDetail>(`/api/routers/${routerId}/backups/manual`, {
+      method: 'POST',
+      body: JSON.stringify({ config_text: body.config_text, config_format: 'manual_upload', notes: body.notes }),
+    }),
+  listRouterBackups: (routerId: number) => request<RouterConfigBackup[]>(`/api/routers/${routerId}/backups`),
+  getRouterBackupDetail: (routerId: number, backupId: number) =>
+    request<RouterConfigBackupDetail>(`/api/routers/${routerId}/backups/${backupId}`),
+  getRouterBackupDownloadUrl: (routerId: number, backupId: number) =>
+    `/api/routers/${routerId}/backups/${backupId}/download`,
+  diffRouterBackups: (routerId: number, fromId: number, toId?: number | null) => {
+    const qs = new URLSearchParams({ from_id: String(fromId) });
+    if (toId !== undefined && toId !== null) qs.set('to_id', String(toId));
+    return request<RouterDiffResult>(`/api/routers/${routerId}/backups/diff?${qs.toString()}`);
+  },
+  checkRouterConfig: (routerId: number, saveIfChanged?: boolean) =>
+    request<RouterCheckResult>(`/api/routers/${routerId}/check-config`, {
+      method: 'POST',
+      body: JSON.stringify(saveIfChanged === undefined ? {} : { save_if_changed: saveIfChanged }),
+    }),
+  checkAllRouters: (saveIfChanged?: boolean) =>
+    request<RouterBatchCheckResult>('/api/routers/check-all', {
+      method: 'POST',
+      body: JSON.stringify(saveIfChanged === undefined ? {} : { save_if_changed: saveIfChanged }),
+    }),
+  acceptRouterChanges: (routerId: number) =>
+    request<RouterConfigBackupDetail>(`/api/routers/${routerId}/accept-changes`, { method: 'POST' }),
+  acknowledgeRouterChanges: (routerId: number) =>
+    request<CustomerRouter>(`/api/routers/${routerId}/acknowledge-changes`, { method: 'POST' }),
+  listRouterChanges: (routerId: number) => request<RouterChangeEvent[]>(`/api/routers/${routerId}/changes`),
 };

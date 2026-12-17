@@ -33,5 +33,10 @@ class Settings(BaseSettings):
     mikrotik_verify_ssl: bool = False
     mikrotik_default_interface: str = "ether1"
 
+    # Customer routers & config backup monitor
+    router_backups_dir: str = ""
+    router_monitor_enabled: bool = True
+    router_monitor_poll_seconds: int = 60
+
 
 settings = Settings()

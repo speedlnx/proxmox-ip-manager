@@ -3,7 +3,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.models import AuditLog, Client, PublicIp, ServiceType, VirtualMachine
+from app.models import AuditLog, Client, CustomerRouter, PublicIp, ServiceType, VirtualMachine
 from app.schemas.schemas import (
     AuditLogOut,
     DashboardStats,
@@ -37,6 +37,13 @@ def get_dashboard_stats(db: Session = Depends(get_db)):
     assigned_ips = db.query(PublicIp).filter(PublicIp.status == "assigned").count()
     reserved_ips = db.query(PublicIp).filter(PublicIp.status == "reserved").count()
 
+    total_routers = db.query(CustomerRouter).count()
+    mikrotik_routers = db.query(CustomerRouter).filter(CustomerRouter.vendor == "mikrotik").count()
+    ubiquiti_routers = db.query(CustomerRouter).filter(CustomerRouter.vendor == "ubiquiti").count()
+    routers_with_changes = (
+        db.query(CustomerRouter).filter(CustomerRouter.has_unacknowledged_changes.is_(True)).count()
+    )
+
     return DashboardStats(
         total_active_vms=total_active,
         total_qemu=total_qemu,
@@ -49,6 +56,10 @@ def get_dashboard_stats(db: Session = Depends(get_db)):
         available_public_ips=avail_ips,
         assigned_public_ips=assigned_ips,
         reserved_public_ips=reserved_ips,
+        total_routers=total_routers,
+        mikrotik_routers=mikrotik_routers,
+        ubiquiti_routers=ubiquiti_routers,
+        routers_with_changes=routers_with_changes,
     )
 
 

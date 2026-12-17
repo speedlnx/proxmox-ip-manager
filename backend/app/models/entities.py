@@ -33,6 +33,7 @@ class Client(Base):
     synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     vms: Mapped[list["VirtualMachine"]] = relationship("VirtualMachine", back_populates="client")
+    routers: Mapped[list["CustomerRouter"]] = relationship("CustomerRouter", back_populates="client")
 
 
 class ServiceType(Base):
@@ -184,3 +185,106 @@ class DnsChangeItem(Base):
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     batch: Mapped[DnsChangeBatch] = relationship("DnsChangeBatch", back_populates="items")
+
+
+class CustomerRouter(Base):
+    __tablename__ = "customer_routers"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(255), index=True)
+    vendor: Mapped[str] = mapped_column(String(32), index=True)  # "mikrotik" | "ubiquiti"
+    model: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    client_id: Mapped[int | None] = mapped_column(ForeignKey("clients.id", ondelete="SET NULL"), nullable=True, index=True)
+    location: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+    management_host: Mapped[str] = mapped_column(String(255), default="")
+    management_port: Mapped[int] = mapped_column(Integer, default=8728)
+    api_protocol: Mapped[str] = mapped_column(
+        String(32), default="routeros_api"
+    )  # routeros_api | routeros_rest | unifi_api | ssh | manual
+    use_ssl: Mapped[bool] = mapped_column(Boolean, default=False)
+    verify_ssl: Mapped[bool] = mapped_column(Boolean, default=False)
+    rest_url: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    username: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    password: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+    wan_ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    lan_subnet: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    serial_number: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    firmware_version: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    auto_check_enabled: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    check_interval_minutes: Mapped[int] = mapped_column(Integer, default=60)
+    auto_save_on_change: Mapped[bool] = mapped_column(Boolean, default=False)
+    webhook_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+
+    last_check_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_backup_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_check_status: Mapped[str] = mapped_column(String(32), default="never")  # never | ok | changed | error
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    has_unacknowledged_changes: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    latest_diff_summary: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    latest_diff_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    latest_live_config: Mapped[str | None] = mapped_column(Text, nullable=True)
+    latest_live_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+    client: Mapped[Client | None] = relationship("Client", back_populates="routers")
+    backups: Mapped[list["RouterConfigBackup"]] = relationship(
+        "RouterConfigBackup",
+        back_populates="router",
+        cascade="all, delete-orphan",
+        order_by="RouterConfigBackup.version.desc()",
+    )
+    change_events: Mapped[list["RouterChangeEvent"]] = relationship(
+        "RouterChangeEvent",
+        back_populates="router",
+        cascade="all, delete-orphan",
+        order_by="RouterChangeEvent.detected_at.desc()",
+    )
+
+
+class RouterConfigBackup(Base):
+    __tablename__ = "router_config_backups"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    router_id: Mapped[int] = mapped_column(ForeignKey("customer_routers.id", ondelete="CASCADE"), index=True)
+    version: Mapped[int] = mapped_column(Integer)
+    source: Mapped[str] = mapped_column(String(32), default="manual")  # initial | manual | scheduled | api_trigger | manual_upload
+    config_format: Mapped[str] = mapped_column(String(64), default="routeros_api_snapshot")
+    config_hash: Mapped[str] = mapped_column(String(64), index=True)
+    config_text: Mapped[str] = mapped_column(Text)
+    local_file_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    firmware_version: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    identity: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+    router: Mapped[CustomerRouter] = relationship("CustomerRouter", back_populates="backups")
+
+
+class RouterChangeEvent(Base):
+    __tablename__ = "router_change_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    router_id: Mapped[int] = mapped_column(ForeignKey("customer_routers.id", ondelete="CASCADE"), index=True)
+    previous_backup_id: Mapped[int | None] = mapped_column(
+        ForeignKey("router_config_backups.id", ondelete="SET NULL"), nullable=True
+    )
+    new_backup_id: Mapped[int | None] = mapped_column(
+        ForeignKey("router_config_backups.id", ondelete="SET NULL"), nullable=True
+    )
+    trigger_type: Mapped[str] = mapped_column(String(32), default="manual")  # manual | scheduled | api_trigger
+    previous_hash: Mapped[str] = mapped_column(String(64))
+    current_hash: Mapped[str] = mapped_column(String(64))
+    added_lines: Mapped[int] = mapped_column(Integer, default=0)
+    removed_lines: Mapped[int] = mapped_column(Integer, default=0)
+    diff_text: Mapped[str] = mapped_column(Text)
+    acknowledged: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    detected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+    router: Mapped[CustomerRouter] = relationship("CustomerRouter", back_populates="change_events")

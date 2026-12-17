@@ -16,7 +16,8 @@ Applicazione web per la gestione centralizzata di VM e container LXC su Proxmox 
   2. Inserimento di due regole `netmap` in `/ip/firewall/nat` (`dstnat` in ingresso e `srcnat` in uscita verso l'IP privato).
 - **Stampa Riepilogativa**: esporta una scheda di stampa A4 orizzontale delle VM/LXC attive (rispettando i filtri applicati) con risorse, cliente/gestione, servizio, IP privato, IP pubblico, stato MikroTik e note.
 - **Archiviazione Automatica**: quando una VM o un LXC viene eliminato da Proxmox (o archiviato manualmente), i suoi dati storici vengono conservati nell'Archivio e l'IP pubblico viene rilasciato (con rimozione delle regole su MikroTik) tornando immediatamente disponibile.
-- **Backup & Ripristino Completo**: esportazione e restore atomico in formato JSON di tutti i dati dell'applicazione (VM/LXC, IP pubblici, subnet, clienti, tipologie servizio, impostazioni e registro operazioni).
+- **Router Clienti (MikroTik & Ubiquiti)**: censimento dei router dei clienti con collegamento alla rubrica, lettura automatica delle configurazioni MikroTik via RouterOS API/REST, salvataggio locale versionato (DB + file `.rsc` su disco in `./data/router_backups`), rilevamento modifiche (unified diff) su richiesta, tramite scheduler periodico configurabile o trigger API/webhook.
+- **Backup & Ripristino Completo**: esportazione e restore atomico in formato JSON di tutti i dati dell'applicazione (VM/LXC, IP pubblici, subnet, clienti, router clienti e backup configurazioni, tipologie servizio, impostazioni e registro operazioni).
 
 ## Avvio con Docker (Container Unico)
 

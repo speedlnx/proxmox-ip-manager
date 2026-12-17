@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Archive, Globe, Network, Server, Settings, Users } from 'lucide-react';
+import { Archive, Globe, Network, Router as RouterIcon, Server, Settings, Users } from 'lucide-react';
 import { api } from './api';
 import { ArchiveTab } from './components/ArchiveTab';
 import { ClientsTab } from './components/ClientsTab';
 import { IpPoolsTab } from './components/IpPoolsTab';
+import { RoutersTab } from './components/RoutersTab';
 import { SettingsTab } from './components/SettingsTab';
 import { VmsTab } from './components/VmsTab';
-import type { Client, DashboardStats, IpSubnet, PublicIp, ServiceType, VirtualMachine } from './types';
+import type { Client, CustomerRouter, DashboardStats, IpSubnet, PublicIp, ServiceType, VirtualMachine } from './types';
 
-type TabKey = 'vms' | 'ips' | 'clients' | 'archive' | 'settings';
+type TabKey = 'vms' | 'ips' | 'routers' | 'clients' | 'archive' | 'settings';
 
 export function App() {
   const [tab, setTab] = useState<TabKey>('vms');
@@ -18,6 +19,7 @@ export function App() {
   const [subnets, setSubnets] = useState<IpSubnet[]>([]);
   const [availableIps, setAvailableIps] = useState<PublicIp[]>([]);
   const [clients, setClients] = useState<Client[]>([]);
+  const [routers, setRouters] = useState<CustomerRouter[]>([]);
   const [serviceTypes, setServiceTypes] = useState<ServiceType[]>([]);
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
@@ -28,13 +30,14 @@ export function App() {
 
   const refreshAll = useCallback(async () => {
     try {
-      const [s, active, arch, subs, avail, cls, st] = await Promise.all([
+      const [s, active, arch, subs, avail, cls, rts, st] = await Promise.all([
         api.getStats(),
         api.listVms({ archived: false }),
         api.listVms({ archived: true }),
         api.listSubnets(),
         api.listAvailableIps(),
         api.listClients(),
+        api.listRouters(),
         api.listServiceTypes(),
       ]);
       setStats(s);
@@ -43,6 +46,7 @@ export function App() {
       setSubnets(subs);
       setAvailableIps(avail);
       setClients(cls);
+      setRouters(rts);
       setServiceTypes(st);
     } catch (err) {
       notify('error', err instanceof Error ? err.message : 'Errore caricamento dati dal backend');
@@ -53,9 +57,16 @@ export function App() {
     refreshAll();
   }, [refreshAll]);
 
-  const navItems: { key: TabKey; label: string; icon: typeof Server; badge?: number }[] = [
+  const navItems: { key: TabKey; label: string; icon: typeof Server; badge?: number; alert?: boolean }[] = [
     { key: 'vms', label: 'VM & LXC', icon: Server, badge: stats?.total_active_vms },
     { key: 'ips', label: 'Classi IP Pubblici', icon: Network, badge: stats?.available_public_ips },
+    {
+      key: 'routers',
+      label: 'Router Clienti',
+      icon: RouterIcon,
+      badge: stats?.total_routers,
+      alert: (stats?.routers_with_changes ?? 0) > 0,
+    },
     { key: 'clients', label: 'Rubrica Clienti', icon: Users, badge: stats?.total_clients },
     { key: 'archive', label: 'Archivio', icon: Archive, badge: stats?.total_archived_vms },
     { key: 'settings', label: 'Impostazioni', icon: Settings },
@@ -89,6 +100,14 @@ export function App() {
                 <span className="font-semibold text-emerald-400">{stats.available_public_ips}</span>
                 <span className="text-slate-500"> / {stats.total_public_ips}</span>
               </div>
+              {stats.routers_with_changes > 0 && (
+                <button
+                  onClick={() => setTab('routers')}
+                  className="px-3 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-300 font-medium cursor-pointer"
+                >
+                  {stats.routers_with_changes} router con modifiche config
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -110,7 +129,11 @@ export function App() {
                 <Icon className="w-4 h-4" />
                 <span>{item.label}</span>
                 {item.badge !== undefined && (
-                  <span className="text-[11px] px-1.5 py-0.5 rounded-full bg-slate-800 text-slate-300">
+                  <span
+                    className={`text-[11px] px-1.5 py-0.5 rounded-full ${
+                      item.alert ? 'bg-amber-500/25 text-amber-300' : 'bg-slate-800 text-slate-300'
+                    }`}
+                  >
                     {item.badge}
                   </span>
                 )}
@@ -144,6 +167,9 @@ export function App() {
           />
         )}
         {tab === 'ips' && <IpPoolsTab subnets={subnets} onRefresh={refreshAll} onNotify={notify} />}
+        {tab === 'routers' && (
+          <RoutersTab routers={routers} clients={clients} onRefresh={refreshAll} onNotify={notify} />
+        )}
         {tab === 'clients' && <ClientsTab clients={clients} onRefresh={refreshAll} onNotify={notify} />}
         {tab === 'archive' && <ArchiveTab archivedVms={archivedVms} />}
         {tab === 'settings' && (

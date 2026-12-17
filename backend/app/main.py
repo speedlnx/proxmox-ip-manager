@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI, HTTPException
@@ -8,7 +9,8 @@ from fastapi.staticfiles import StaticFiles
 from app.config import settings
 from app.database import Base, SessionLocal, engine
 from app.models import ServiceType
-from app.routers import backup, clients, cloudflare, ip_pools, settings as settings_router, vms
+from app.routers import backup, clients, cloudflare, ip_pools, routers, settings as settings_router, vms
+from app.services.router_config_service import router_monitor_loop
 
 DEFAULT_SERVICE_TYPES = [
     ("Software cliente", "Applicativo gestionale o software dedicato al cliente"),
@@ -36,7 +38,19 @@ def seed_defaults() -> None:
 async def lifespan(_: FastAPI):
     Base.metadata.create_all(bind=engine)
     seed_defaults()
-    yield
+    stop_event = asyncio.Event()
+    monitor_task: asyncio.Task | None = None
+    if settings.router_monitor_enabled:
+        monitor_task = asyncio.create_task(router_monitor_loop(stop_event))
+    try:
+        yield
+    finally:
+        stop_event.set()
+        if monitor_task is not None:
+            try:
+                await monitor_task
+            except Exception:
+                pass
 
 
 app = FastAPI(
@@ -60,6 +74,7 @@ app.include_router(clients.router)
 app.include_router(settings_router.router)
 app.include_router(backup.router)
 app.include_router(cloudflare.router)
+app.include_router(routers.router)
 
 
 @app.get("/api/health")

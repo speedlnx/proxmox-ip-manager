@@ -224,6 +224,10 @@ class DashboardStats(BaseModel):
     available_public_ips: int
     assigned_public_ips: int
     reserved_public_ips: int
+    total_routers: int = 0
+    mikrotik_routers: int = 0
+    ubiquiti_routers: int = 0
+    routers_with_changes: int = 0
 
 
 class CloudflareDnsRecordOut(BaseModel):
@@ -281,3 +285,183 @@ class CloudflareSyncResult(BaseModel):
     zones_count: int = 0
     records_count: int = 0
     matched_public_ips: int = 0
+
+
+RouterVendor = Literal["mikrotik", "ubiquiti"]
+RouterProtocol = Literal["routeros_api", "routeros_rest", "unifi_api", "ssh", "manual"]
+
+
+class CustomerRouterCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=255)
+    vendor: RouterVendor = "mikrotik"
+    model: str | None = Field(default=None, max_length=120)
+    client_id: int | None = None
+    location: str | None = Field(default=None, max_length=255)
+    management_host: str = Field(default="", max_length=255)
+    management_port: int = Field(default=8728, ge=1, le=65535)
+    api_protocol: RouterProtocol = "routeros_api"
+    use_ssl: bool = False
+    verify_ssl: bool = False
+    rest_url: str | None = Field(default=None, max_length=255)
+    username: str | None = Field(default="admin", max_length=120)
+    password: str | None = Field(default=None, max_length=255)
+    wan_ip: str | None = Field(default=None, max_length=64)
+    lan_subnet: str | None = Field(default=None, max_length=64)
+    serial_number: str | None = Field(default=None, max_length=120)
+    firmware_version: str | None = Field(default=None, max_length=120)
+    notes: str | None = None
+    auto_check_enabled: bool = False
+    check_interval_minutes: int = Field(default=60, ge=1, le=10080)
+    auto_save_on_change: bool = False
+    webhook_url: str | None = Field(default=None, max_length=500)
+
+
+class CustomerRouterUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=255)
+    vendor: RouterVendor | None = None
+    model: str | None = Field(default=None, max_length=120)
+    client_id: int | None = None
+    location: str | None = Field(default=None, max_length=255)
+    management_host: str | None = Field(default=None, max_length=255)
+    management_port: int | None = Field(default=None, ge=1, le=65535)
+    api_protocol: RouterProtocol | None = None
+    use_ssl: bool | None = None
+    verify_ssl: bool | None = None
+    rest_url: str | None = Field(default=None, max_length=255)
+    username: str | None = Field(default=None, max_length=120)
+    password: str | None = Field(default=None, max_length=255)
+    wan_ip: str | None = Field(default=None, max_length=64)
+    lan_subnet: str | None = Field(default=None, max_length=64)
+    serial_number: str | None = Field(default=None, max_length=120)
+    firmware_version: str | None = Field(default=None, max_length=120)
+    notes: str | None = None
+    auto_check_enabled: bool | None = None
+    check_interval_minutes: int | None = Field(default=None, ge=1, le=10080)
+    auto_save_on_change: bool | None = None
+    webhook_url: str | None = Field(default=None, max_length=500)
+
+
+class CustomerRouterOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    vendor: str
+    model: str | None = None
+    client_id: int | None = None
+    client_name: str | None = None
+    location: str | None = None
+    management_host: str
+    management_port: int
+    api_protocol: str
+    use_ssl: bool
+    verify_ssl: bool
+    rest_url: str | None = None
+    username: str | None = None
+    has_password: bool = False
+    wan_ip: str | None = None
+    lan_subnet: str | None = None
+    serial_number: str | None = None
+    firmware_version: str | None = None
+    notes: str | None = None
+    auto_check_enabled: bool
+    check_interval_minutes: int
+    auto_save_on_change: bool
+    webhook_url: str | None = None
+    last_check_at: datetime | None = None
+    last_backup_at: datetime | None = None
+    last_check_status: str
+    last_error: str | None = None
+    has_unacknowledged_changes: bool
+    latest_diff_summary: str | None = None
+    latest_diff_text: str | None = None
+    latest_live_hash: str | None = None
+    backups_count: int = 0
+    latest_backup_version: int | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class RouterConfigBackupOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    router_id: int
+    version: int
+    source: str
+    config_format: str
+    config_hash: str
+    local_file_path: str | None = None
+    firmware_version: str | None = None
+    identity: str | None = None
+    notes: str | None = None
+    created_at: datetime
+
+
+class RouterConfigBackupDetailOut(RouterConfigBackupOut):
+    config_text: str
+
+
+class ManualBackupCreate(BaseModel):
+    config_text: str = Field(..., min_length=1)
+    config_format: str = Field(default="manual_upload", max_length=64)
+    notes: str | None = None
+
+
+class RouterChangeEventOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    router_id: int
+    previous_backup_id: int | None = None
+    new_backup_id: int | None = None
+    trigger_type: str
+    previous_hash: str
+    current_hash: str
+    added_lines: int
+    removed_lines: int
+    diff_text: str
+    acknowledged: bool
+    acknowledged_at: datetime | None = None
+    detected_at: datetime
+
+
+class RouterCheckRequest(BaseModel):
+    save_if_changed: bool | None = None
+
+
+class RouterCheckResult(BaseModel):
+    router: CustomerRouterOut
+    status: Literal["initial_backup", "unchanged", "changed", "error"]
+    changed: bool = False
+    backup_created: RouterConfigBackupOut | None = None
+    change_event: RouterChangeEventOut | None = None
+    diff_summary: str | None = None
+    diff_text: str | None = None
+    error: str | None = None
+
+
+class RouterBatchCheckResult(BaseModel):
+    checked: int = 0
+    unchanged: int = 0
+    changed: int = 0
+    initialized: int = 0
+    errors: int = 0
+    results: list[RouterCheckResult] = []
+
+
+class RouterTriggerRequest(BaseModel):
+    router_id: int | None = None
+    client_id: int | None = None
+    only_auto_enabled: bool = False
+    save_if_changed: bool | None = None
+
+
+class RouterDiffResult(BaseModel):
+    from_label: str
+    to_label: str
+    changed: bool
+    added_lines: int
+    removed_lines: int
+    summary: str
+    diff_text: str
