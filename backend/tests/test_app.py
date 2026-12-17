@@ -1140,6 +1140,33 @@ def test_ispconfig_servers_sync_client_mapping_aliases_quotas_and_summary():
         assert beta_sum["total_mailboxes"] == 1
         assert beta_sum["total_mail_forwards"] == 1
 
+        # Verify detailed service lists for report
+        alpha_srv = alpha_sum["servers"][0]
+        assert alpha_srv["panel_users"] == ["u_alpha"]
+        assert alpha_srv["web_domains"] == ["alpha.it"]
+        assert alpha_srv["ftp_users"] == ["alpha_ftp"]
+        assert alpha_srv["shell_users"] == ["alpha_ssh"]
+        assert alpha_srv["db_users"] == ["c10_dbu"]
+        assert alpha_srv["databases"] == ["c10_wp"]
+        assert alpha_srv["mail_domains"] == ["alpha.it"]
+        assert set(alpha_srv["mailboxes"]) == {"info@alpha.it", "sales@alpha.it"}
+        assert alpha_srv["mail_forwards"] == ["contatti@alpha.it -> info@alpha.it"]
+
+        # Verify assigned=yes / assigned=no / vm_id filters
+        assigned_yes = client.get("/api/ispconfig/client-summary?assigned=yes").json()
+        assert all(item["client_id"] is not None for item in assigned_yes)
+        assert len(assigned_yes) == 2
+
+        assigned_no = client.get("/api/ispconfig/client-summary?assigned=no").json()
+        assert len(assigned_no) == 1
+        assert assigned_no[0]["client_id"] is None
+        assert assigned_no[0]["total_panel_users"] == 1  # u_shared
+
+        by_vm1 = client.get(f"/api/ispconfig/client-summary?vm_id={vm1['id']}&assigned=yes").json()
+        assert len(by_vm1) == 2
+        by_vm2 = client.get(f"/api/ispconfig/client-summary?vm_id={vm2['id']}").json()
+        assert by_vm2 == []
+
         # 8. Export & restore includes ISPConfig data
         exported = client.get("/api/backup/export").json()
         assert len(exported["data"]["ispconfig_servers"]) == 1

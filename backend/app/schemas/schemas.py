@@ -748,8 +748,15 @@ class IspConfigClientServerBreakdownOut(BaseModel):
     db_quota_mb: float = 0.0
     mail_used_mb: float = 0.0
     mail_quota_mb: float = 0.0
+    panel_users: list[str] = []
     web_domains: list[str] = []
+    ftp_users: list[str] = []
+    shell_users: list[str] = []
+    db_users: list[str] = []
+    databases: list[str] = []
     mail_domains: list[str] = []
+    mailboxes: list[str] = []
+    mail_forwards: list[str] = []
 
 
 class IspConfigClientSummaryOut(BaseModel):

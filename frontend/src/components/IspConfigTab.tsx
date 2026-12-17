@@ -5,10 +5,12 @@ import {
   ChevronDown,
   ChevronRight,
   Database,
+  FileText,
   Globe,
   HardDrive,
   KeyRound,
   Mail,
+  Printer,
   RefreshCw,
   Search,
   Server,
@@ -45,6 +47,14 @@ const formatDateTime = (val: string | null) => {
   return Number.isNaN(d.getTime()) ? val : d.toLocaleString('it-IT');
 };
 
+const escapeHtml = (val: string | number | null | undefined) =>
+  String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+
 const QuotaBar: React.FC<{ label: string; usedMb: number; quotaMb: number }> = ({ label, usedMb, quotaMb }) => {
   const pct = quotaMb > 0 ? Math.min(100, Math.round((usedMb / quotaMb) * 100)) : 0;
   return (
@@ -77,10 +87,17 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
   const [syncingAll, setSyncingAll] = useState(false);
   const [busyVmId, setBusyVmId] = useState<number | null>(null);
 
-  // Client summary filters
+  // Shared & summary filters
+  const [serverFilter, setServerFilter] = useState<string>('all');
+  const [assignedFilter, setAssignedFilter] = useState<'all' | 'yes' | 'no'>('all');
+  const [clientFilter, setClientFilter] = useState<string>('all');
   const [clientSearch, setClientSearch] = useState('');
   const [onlyActiveSummary, setOnlyActiveSummary] = useState(true);
   const [expandedClients, setExpandedClients] = useState<Record<string, boolean>>({});
+
+  // Report preview modal
+  const [showReportModal, setShowReportModal] = useState(false);
+  const [reportTargets, setReportTargets] = useState<IspConfigClientSummary[] | null>(null);
 
   // Config modal
   const [configVm, setConfigVm] = useState<IspConfigServerSummary | null>(null);
@@ -105,7 +122,12 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
     try {
       const [srvs, cs] = await Promise.all([
         api.listIspConfigServers(),
-        api.getIspConfigClientSummary({ only_active: onlyActiveSummary }),
+        api.getIspConfigClientSummary({
+          only_active: onlyActiveSummary,
+          vm_id: serverFilter !== 'all' ? Number(serverFilter) : undefined,
+          assigned: assignedFilter,
+          client_id: clientFilter !== 'all' ? Number(clientFilter) : undefined,
+        }),
       ]);
       setServers(srvs);
       setClientSummaries(cs);
@@ -114,7 +136,7 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
     } finally {
       setLoading(false);
     }
-  }, [onlyActiveSummary, onNotify]);
+  }, [onlyActiveSummary, serverFilter, assignedFilter, clientFilter, onNotify]);
 
   useEffect(() => {
     loadData();
@@ -279,6 +301,11 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
     }
   };
 
+  const filteredServers = useMemo(() => {
+    if (serverFilter === 'all') return servers;
+    return servers.filter((s) => String(s.vm_id) === serverFilter);
+  }, [servers, serverFilter]);
+
   const filteredSummaries = useMemo(() => {
     const q = clientSearch.trim().toLowerCase();
     if (!q) return clientSummaries;
@@ -287,17 +314,168 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
       return c.servers.some(
         (s) =>
           s.vm_name.toLowerCase().includes(q) ||
+          s.panel_users.some((u) => u.toLowerCase().includes(q)) ||
           s.web_domains.some((d) => d.toLowerCase().includes(q)) ||
-          s.mail_domains.some((d) => d.toLowerCase().includes(q)),
+          s.databases.some((d) => d.toLowerCase().includes(q)) ||
+          s.mail_domains.some((d) => d.toLowerCase().includes(q)) ||
+          s.mailboxes.some((m) => m.toLowerCase().includes(q)) ||
+          s.mail_forwards.some((f) => f.toLowerCase().includes(q)),
       );
     });
   }, [clientSummaries, clientSearch]);
 
-  const filterRow = (active: boolean, ...texts: Array<string | null | undefined>) => {
+  const filterRow = (
+    active: boolean,
+    effectiveClientId: number | null,
+    ...texts: Array<string | null | undefined>
+  ) => {
     if (detailOnlyActive && !active) return false;
+    if (assignedFilter === 'yes' && effectiveClientId === null) return false;
+    if (assignedFilter === 'no' && effectiveClientId !== null) return false;
+    if (clientFilter !== 'all' && String(effectiveClientId ?? '') !== clientFilter) return false;
     const q = detailSearch.trim().toLowerCase();
     if (!q) return true;
     return texts.some((t) => (t || '').toLowerCase().includes(q));
+  };
+
+  const activeFilterLabels = useMemo(() => {
+    const labels: string[] = [];
+    if (serverFilter !== 'all') {
+      const srv = servers.find((s) => String(s.vm_id) === serverFilter);
+      if (srv) labels.push(`Server: ${srv.vm_name}`);
+    }
+    if (assignedFilter === 'yes') labels.push('Cliente associato: Sì');
+    if (assignedFilter === 'no') labels.push('Cliente associato: No');
+    if (clientFilter !== 'all') {
+      const cl = clients.find((c) => String(c.id) === clientFilter);
+      if (cl) labels.push(`Cliente: ${cl.name}`);
+    }
+    if (onlyActiveSummary) labels.push('Solo servizi attivi');
+    if (clientSearch.trim()) labels.push(`Ricerca: "${clientSearch.trim()}"`);
+    return labels;
+  }, [serverFilter, assignedFilter, clientFilter, onlyActiveSummary, clientSearch, servers, clients]);
+
+  const openReportModal = (targets?: IspConfigClientSummary[]) => {
+    setReportTargets(targets ?? null);
+    setShowReportModal(true);
+  };
+
+  const handlePrintReport = (targets?: IspConfigClientSummary[]) => {
+    const list = targets ?? filteredSummaries;
+    const win = window.open('', '_blank', 'width=1200,height=850');
+    if (!win) {
+      onNotify('error', 'Impossibile aprire la finestra di stampa. Consenti i popup per questo sito.');
+      return;
+    }
+
+    const totalClients = list.length;
+    const totalSites = list.reduce((a, c) => a + c.total_web_domains, 0);
+    const totalDbs = list.reduce((a, c) => a + c.total_databases, 0);
+    const totalMailboxes = list.reduce((a, c) => a + c.total_mailboxes, 0);
+    const totalForwards = list.reduce((a, c) => a + c.total_mail_forwards, 0);
+    const totalUsed = list.reduce((a, c) => a + c.total_used_mb, 0);
+
+    const fmtList = (items: string[]) =>
+      items.length ? items.map((x) => `<code>${escapeHtml(x)}</code>`).join(', ') : '<span class="muted">—</span>';
+
+    const clientsHtml = list
+      .map((c) => {
+        const srvRows = c.servers
+          .map(
+            (s) => `<tr>
+              <td><strong>${escapeHtml(s.vm_name)}</strong><div class="small mono">${escapeHtml(s.public_ip_address || s.private_ip || '—')}</div></td>
+              <td class="small">${fmtList(s.panel_users)}</td>
+              <td class="small"><strong>${s.web_domains_count}</strong>: ${fmtList(s.web_domains)}</td>
+              <td class="small">
+                <div>FTP (${s.ftp_users_count}): ${fmtList(s.ftp_users)}</div>
+                <div>SSH (${s.shell_users_count}): ${fmtList(s.shell_users)}</div>
+                <div>MySQL (${s.db_users_count}): ${fmtList(s.db_users)}</div>
+              </td>
+              <td class="small"><strong>${s.databases_count}</strong>: ${fmtList(s.databases)}</td>
+              <td class="small">
+                <div>Domini (${s.mail_domains_count}): ${fmtList(s.mail_domains)}</div>
+                <div>Caselle (${s.mailboxes_count}): ${fmtList(s.mailboxes)}</div>
+                <div>Alias/Fwd (${s.mail_forwards_count}): ${fmtList(s.mail_forwards)}</div>
+              </td>
+              <td class="mono small">${escapeHtml(formatMb(s.web_used_mb + s.db_used_mb + s.mail_used_mb))} / ${escapeHtml(formatMb(s.web_quota_mb + s.db_quota_mb + s.mail_quota_mb))}</td>
+            </tr>`,
+          )
+          .join('');
+
+        return `<section class="client-block">
+          <div class="client-head">
+            <div>
+              <h2>${escapeHtml(c.client_name)}</h2>
+              <div class="meta">Server: <strong>${c.total_servers}</strong> · Utenti pannello: <strong>${c.total_panel_users}</strong> · Siti: <strong>${c.total_web_domains}</strong> · DB: <strong>${c.total_databases}</strong> · FTP/SSH/MySQL: <strong>${c.total_ftp_users}/${c.total_shell_users}/${c.total_db_users}</strong> · Domini Mail: <strong>${c.total_mail_domains}</strong> · Caselle: <strong>${c.total_mailboxes}</strong> · Alias/Fwd: <strong>${c.total_mail_forwards}</strong> · Spazio: <strong>${escapeHtml(formatMb(c.total_used_mb))}${c.total_quota_mb > 0 ? ` / ${escapeHtml(formatMb(c.total_quota_mb))}` : ''}</strong></div>
+            </div>
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th>Server ISPConfig</th>
+                <th>Utenti Pannello</th>
+                <th>Siti Web</th>
+                <th>Utenti FTP / SSH / MySQL</th>
+                <th>Database</th>
+                <th>Email (Domini, Caselle, Alias/Fwd)</th>
+                <th>Spazio Usato / Quota</th>
+              </tr>
+            </thead>
+            <tbody>${srvRows}</tbody>
+          </table>
+        </section>`;
+      })
+      .join('');
+
+    const html = `<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8" />
+  <title>Report Servizi ISPConfig per Cliente</title>
+  <style>
+    @page { size: A4 landscape; margin: 10mm; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; margin: 0; padding: 14px; font-size: 10.5px; }
+    .header { display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 2px solid #1e293b; padding-bottom: 8px; margin-bottom: 10px; }
+    h1 { font-size: 17px; margin: 0 0 3px 0; }
+    h2 { font-size: 13px; margin: 0 0 2px 0; color: #0f172a; }
+    .meta { color: #475569; font-size: 10px; }
+    .stats { display: flex; gap: 14px; flex-wrap: wrap; margin-bottom: 12px; padding: 7px 10px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; }
+    .client-block { margin-bottom: 14px; break-inside: avoid; page-break-inside: avoid; }
+    .client-head { background: #eef2ff; border: 1px solid #c7d2fe; border-bottom: none; padding: 6px 8px; border-radius: 6px 6px 0 0; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { border: 1px solid #cbd5e1; padding: 5px 6px; text-align: left; vertical-align: top; }
+    th { background: #f1f5f9; font-size: 9.5px; text-transform: uppercase; letter-spacing: 0.03em; color: #334155; }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 9.5px; background: #f1f5f9; padding: 1px 3px; border-radius: 3px; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; }
+    .small { font-size: 9.5px; line-height: 1.4; }
+    .muted { color: #94a3b8; }
+    @media print { body { padding: 0; } }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <h1>Report Servizi ISPConfig per Cliente</h1>
+      <div class="meta">Generato il ${escapeHtml(new Date().toLocaleString('it-IT'))}${activeFilterLabels.length ? ` • Filtri: ${escapeHtml(activeFilterLabels.join(' | '))}` : ''}</div>
+    </div>
+    <div class="meta">Proxmox &amp; MikroTik IP Manager</div>
+  </div>
+  <div class="stats">
+    <div>Clienti/Gruppi: <strong>${totalClients}</strong></div>
+    <div>Siti Web: <strong>${totalSites}</strong></div>
+    <div>Database: <strong>${totalDbs}</strong></div>
+    <div>Caselle Email: <strong>${totalMailboxes}</strong></div>
+    <div>Alias/Forward: <strong>${totalForwards}</strong></div>
+    <div>Spazio Usato Totale: <strong>${escapeHtml(formatMb(totalUsed))}</strong></div>
+  </div>
+  ${clientsHtml || '<div class="meta" style="padding:16px;text-align:center;">Nessun servizio corrispondente ai filtri selezionati.</div>'}
+  <script>window.onload = function() { window.focus(); window.print(); };</script>
+</body>
+</html>`;
+
+    win.document.open();
+    win.document.write(html);
+    win.document.close();
   };
 
   const renderClientSelect = (
@@ -396,14 +574,90 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
           </button>
         </div>
 
-        <button
-          onClick={handleSyncAll}
-          disabled={syncingAll || servers.every((s) => !s.configured)}
-          className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-sm font-medium text-white cursor-pointer"
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => openReportModal()}
+            disabled={filteredSummaries.length === 0}
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-sm font-medium text-indigo-300 cursor-pointer"
+          >
+            <FileText className="w-4 h-4" />
+            Mostra Report
+          </button>
+          <button
+            onClick={() => handlePrintReport()}
+            disabled={filteredSummaries.length === 0}
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-sm font-medium text-slate-100 cursor-pointer"
+          >
+            <Printer className="w-4 h-4" />
+            Stampa Report
+          </button>
+          <button
+            onClick={handleSyncAll}
+            disabled={syncingAll || servers.every((s) => !s.configured)}
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-sm font-medium text-white cursor-pointer"
+          >
+            <RefreshCw className={`w-4 h-4 ${syncingAll ? 'animate-spin' : ''}`} />
+            {syncingAll ? 'Sincronizzazione...' : 'Sincronizza Tutti'}
+          </button>
+        </div>
+      </div>
+
+      {/* Global ISPConfig Filters */}
+      <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-wrap items-center gap-3">
+        <select
+          value={serverFilter}
+          onChange={(e) => setServerFilter(e.target.value)}
+          className="px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-slate-200"
         >
-          <RefreshCw className={`w-4 h-4 ${syncingAll ? 'animate-spin' : ''}`} />
-          {syncingAll ? 'Sincronizzazione...' : 'Sincronizza Tutti'}
-        </button>
+          <option value="all">Tutti i server ISPConfig</option>
+          {servers.map((s) => (
+            <option key={s.vm_id} value={String(s.vm_id)}>
+              {s.vm_name} ({s.public_ip_address || s.private_ip || s.node})
+            </option>
+          ))}
+        </select>
+
+        <select
+          value={assignedFilter}
+          onChange={(e) => setAssignedFilter(e.target.value as 'all' | 'yes' | 'no')}
+          className="px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-slate-200"
+        >
+          <option value="all">Cliente associato: Tutti</option>
+          <option value="yes">Cliente associato: Sì</option>
+          <option value="no">Cliente associato: No</option>
+        </select>
+
+        <select
+          value={clientFilter}
+          onChange={(e) => {
+            const val = e.target.value;
+            setClientFilter(val);
+            if (val !== 'all' && assignedFilter === 'no') {
+              setAssignedFilter('all');
+            }
+          }}
+          className="px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-slate-200 max-w-[240px]"
+        >
+          <option value="all">Tutti i clienti</option>
+          {clients.map((c) => (
+            <option key={c.id} value={String(c.id)}>
+              {c.name}
+            </option>
+          ))}
+        </select>
+
+        {(serverFilter !== 'all' || assignedFilter !== 'all' || clientFilter !== 'all') && (
+          <button
+            onClick={() => {
+              setServerFilter('all');
+              setAssignedFilter('all');
+              setClientFilter('all');
+            }}
+            className="px-2.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 cursor-pointer"
+          >
+            Reset filtri
+          </button>
+        )}
       </div>
 
       {loading ? (
@@ -412,15 +666,16 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
         </div>
       ) : viewMode === 'servers' ? (
         <>
-          {servers.length === 0 ? (
+          {filteredServers.length === 0 ? (
             <div className="bg-slate-900 border border-slate-800 rounded-xl p-8 text-center text-sm text-slate-400">
-              Nessuna VM o LXC ha tipologia di servizio <span className="text-white font-semibold">ISPConfig</span>.
-              Assegna la tipologia <span className="text-indigo-300">ISPConfig</span> a uno o più server nella scheda{' '}
+              Nessuna VM o LXC trovata per i filtri correnti con tipologia di servizio{' '}
+              <span className="text-white font-semibold">ISPConfig</span>. Assegna la tipologia{' '}
+              <span className="text-indigo-300">ISPConfig</span> a uno o più server nella scheda{' '}
               <span className="text-white">VM & LXC</span> per gestirli qui.
             </div>
           ) : (
             <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-              {servers.map((srv) => {
+              {filteredServers.map((srv) => {
                 const isBusy = busyVmId === srv.vm_id;
                 const isSelected = selectedVmId === srv.vm_id;
                 return (
@@ -677,7 +932,17 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
                         </thead>
                         <tbody className="divide-y divide-slate-800">
                           {detail.panel_users
-                            .filter((u) => filterRow(u.active, u.username, u.company_name, u.contact_name, u.email))
+                            .filter((u) =>
+                              filterRow(
+                                u.active,
+                                u.effective_client_id,
+                                u.username,
+                                u.company_name,
+                                u.contact_name,
+                                u.email,
+                                u.effective_client_name,
+                              ),
+                            )
                             .map((u) => (
                               <tr key={u.id}>
                                 <td className="px-3 py-2 font-mono text-white">{u.username}</td>
@@ -712,7 +977,9 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
                         </thead>
                         <tbody className="divide-y divide-slate-800">
                           {detail.web_domains
-                            .filter((w) => filterRow(w.active, w.domain, w.effective_client_name, w.php_mode))
+                            .filter((w) =>
+                              filterRow(w.active, w.effective_client_id, w.domain, w.effective_client_name, w.php_mode),
+                            )
                             .map((w) => (
                               <tr key={w.id}>
                                 <td className="px-3 py-2 font-semibold text-white">{w.domain}</td>
@@ -750,7 +1017,15 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
                           </div>
                           <div className="space-y-1.5 max-h-80 overflow-y-auto">
                             {detail.ftp_users
-                              .filter((f) => filterRow(f.active, f.username, f.parent_domain_name, f.effective_client_name))
+                              .filter((f) =>
+                                filterRow(
+                                  f.active,
+                                  f.effective_client_id,
+                                  f.username,
+                                  f.parent_domain_name,
+                                  f.effective_client_name,
+                                ),
+                              )
                               .map((f) => (
                                 <div key={f.id} className="p-2 rounded bg-slate-900 border border-slate-800 text-xs">
                                   <div className="flex justify-between">
@@ -773,7 +1048,15 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
                           </div>
                           <div className="space-y-1.5 max-h-80 overflow-y-auto">
                             {detail.shell_users
-                              .filter((s) => filterRow(s.active, s.username, s.parent_domain_name, s.effective_client_name))
+                              .filter((s) =>
+                                filterRow(
+                                  s.active,
+                                  s.effective_client_id,
+                                  s.username,
+                                  s.parent_domain_name,
+                                  s.effective_client_name,
+                                ),
+                              )
                               .map((s) => (
                                 <div key={s.id} className="p-2 rounded bg-slate-900 border border-slate-800 text-xs">
                                   <div className="flex justify-between">
@@ -797,7 +1080,7 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
                           </div>
                           <div className="space-y-1.5 max-h-80 overflow-y-auto">
                             {detail.db_users
-                              .filter((u) => filterRow(true, u.username, u.effective_client_name))
+                              .filter((u) => filterRow(true, u.effective_client_id, u.username, u.effective_client_name))
                               .map((u) => (
                                 <div key={u.id} className="p-2 rounded bg-slate-900 border border-slate-800 text-xs">
                                   <div className="font-mono text-white">{u.username}</div>
@@ -826,6 +1109,7 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
                             .filter((d) =>
                               filterRow(
                                 d.active,
+                                d.effective_client_id,
                                 d.database_name,
                                 d.database_user,
                                 d.parent_domain_name,
@@ -875,7 +1159,9 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
                             </thead>
                             <tbody className="divide-y divide-slate-800">
                               {detail.mail_domains
-                                .filter((md) => filterRow(md.active, md.domain, md.effective_client_name))
+                                .filter((md) =>
+                                  filterRow(md.active, md.effective_client_id, md.domain, md.effective_client_name),
+                                )
                                 .map((md) => (
                                   <tr key={md.id}>
                                     <td className="px-3 py-2 font-semibold text-white">{md.domain}</td>
@@ -914,7 +1200,9 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
                             </thead>
                             <tbody className="divide-y divide-slate-800">
                               {detail.mailboxes
-                                .filter((m) => filterRow(m.active, m.email, m.name, m.effective_client_name))
+                                .filter((m) =>
+                                  filterRow(m.active, m.effective_client_id, m.email, m.name, m.effective_client_name),
+                                )
                                 .map((m) => (
                                   <tr key={m.id}>
                                     <td className="px-3 py-2 font-mono text-white">{m.email}</td>
@@ -951,7 +1239,13 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
                             <tbody className="divide-y divide-slate-800">
                               {detail.mail_forwards
                                 .filter((fw) =>
-                                  filterRow(fw.active, fw.source, fw.destination, fw.effective_client_name),
+                                  filterRow(
+                                    fw.active,
+                                    fw.effective_client_id,
+                                    fw.source,
+                                    fw.destination,
+                                    fw.effective_client_name,
+                                  ),
                                 )
                                 .map((fw) => (
                                   <tr key={fw.id}>
@@ -1016,11 +1310,11 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
                 const expanded = expandedClients[key] ?? true;
                 return (
                   <div key={key} className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
-                    <button
-                      onClick={() => setExpandedClients((prev) => ({ ...prev, [key]: !expanded }))}
-                      className="w-full px-5 py-4 flex flex-wrap items-center justify-between gap-3 hover:bg-slate-800/40 transition text-left cursor-pointer"
-                    >
-                      <div className="flex items-center gap-2.5">
+                    <div className="px-5 py-4 flex flex-wrap items-center justify-between gap-3 hover:bg-slate-800/40 transition">
+                      <button
+                        onClick={() => setExpandedClients((prev) => ({ ...prev, [key]: !expanded }))}
+                        className="flex items-center gap-2.5 text-left cursor-pointer flex-1 min-w-[240px]"
+                      >
                         {expanded ? (
                           <ChevronDown className="w-4 h-4 text-slate-400" />
                         ) : (
@@ -1034,9 +1328,9 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
                             {c.total_quota_mb > 0 ? ` / ${formatMb(c.total_quota_mb)}` : ''}
                           </div>
                         </div>
-                      </div>
+                      </button>
 
-                      <div className="flex flex-wrap gap-2 text-xs">
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
                         <span className="px-2 py-1 rounded bg-slate-950 border border-slate-800 text-indigo-300">
                           {c.total_web_domains} siti
                         </span>
@@ -1052,8 +1346,22 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
                         <span className="px-2 py-1 rounded bg-slate-950 border border-slate-800 text-amber-300">
                           {c.total_mail_forwards} alias/fwd
                         </span>
+                        <button
+                          onClick={() => openReportModal([c])}
+                          title="Mostra report cliente"
+                          className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-indigo-300 cursor-pointer"
+                        >
+                          <FileText className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          onClick={() => handlePrintReport([c])}
+                          title="Stampa report cliente"
+                          className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                        >
+                          <Printer className="w-3.5 h-3.5" />
+                        </button>
                       </div>
-                    </button>
+                    </div>
 
                     {expanded && (
                       <div className="border-t border-slate-800 overflow-x-auto">
@@ -1228,6 +1536,145 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Report Preview Modal */}
+      {showReportModal && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-6xl max-h-[92vh] flex flex-col overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4 border-b border-slate-800">
+              <div>
+                <h3 className="text-lg font-semibold text-white">Report Servizi ISPConfig per Cliente</h3>
+                <div className="text-xs text-slate-400 mt-0.5">
+                  {activeFilterLabels.length > 0
+                    ? `Filtri attivi: ${activeFilterLabels.join(' · ')}`
+                    : 'Tutti i server e clienti'}
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => handlePrintReport(reportTargets ?? undefined)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white cursor-pointer"
+                >
+                  <Printer className="w-4 h-4" />
+                  Stampa Report
+                </button>
+                <button
+                  onClick={() => setShowReportModal(false)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-white cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="p-6 overflow-y-auto space-y-4">
+              {(() => {
+                const list = reportTargets ?? filteredSummaries;
+                if (list.length === 0) {
+                  return (
+                    <div className="p-8 text-center text-sm text-slate-400">
+                      Nessun servizio corrispondente ai filtri selezionati.
+                    </div>
+                  );
+                }
+                return list.map((c) => (
+                  <div
+                    key={String(c.client_id ?? 'unassigned')}
+                    className="rounded-xl border border-slate-800 bg-slate-950/60 overflow-hidden"
+                  >
+                    <div className="px-4 py-3 bg-indigo-500/10 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="font-bold text-white text-sm">{c.client_name}</div>
+                        <div className="text-xs text-slate-400">
+                          {c.total_servers} server · {c.total_panel_users} utenti pannello · {c.total_web_domains}{' '}
+                          siti · {c.total_databases} DB · {c.total_ftp_users}/{c.total_shell_users}/{c.total_db_users}{' '}
+                          FTP/SSH/MySQL · {c.total_mail_domains} domini mail · {c.total_mailboxes} caselle ·{' '}
+                          {c.total_mail_forwards} alias/fwd · Spazio: {formatMb(c.total_used_mb)}
+                          {c.total_quota_mb > 0 ? ` / ${formatMb(c.total_quota_mb)}` : ''}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-xs text-left">
+                        <thead className="bg-slate-950 text-slate-400 uppercase">
+                          <tr>
+                            <th className="px-3 py-2">Server</th>
+                            <th className="px-3 py-2">Utenti Pannello</th>
+                            <th className="px-3 py-2">Siti Web</th>
+                            <th className="px-3 py-2">FTP / SSH / MySQL</th>
+                            <th className="px-3 py-2">Database</th>
+                            <th className="px-3 py-2">Email (Domini, Caselle, Alias/Fwd)</th>
+                            <th className="px-3 py-2">Spazio</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800">
+                          {c.servers.map((s) => (
+                            <tr key={s.vm_id}>
+                              <td className="px-3 py-2 align-top">
+                                <div className="font-semibold text-white">{s.vm_name}</div>
+                                <div className="font-mono text-[11px] text-slate-500">
+                                  {s.public_ip_address || s.private_ip || '—'}
+                                </div>
+                              </td>
+                              <td className="px-3 py-2 align-top font-mono text-[11px] text-slate-300">
+                                {s.panel_users.length ? s.panel_users.join(', ') : '—'}
+                              </td>
+                              <td className="px-3 py-2 align-top text-slate-300">
+                                <div className="font-semibold text-indigo-300">{s.web_domains_count}</div>
+                                <div className="font-mono text-[11px]">
+                                  {s.web_domains.length ? s.web_domains.join(', ') : '—'}
+                                </div>
+                              </td>
+                              <td className="px-3 py-2 align-top text-[11px] text-slate-300 space-y-0.5">
+                                <div>
+                                  <span className="text-slate-400">FTP ({s.ftp_users_count}):</span>{' '}
+                                  <span className="font-mono">{s.ftp_users.join(', ') || '—'}</span>
+                                </div>
+                                <div>
+                                  <span className="text-slate-400">SSH ({s.shell_users_count}):</span>{' '}
+                                  <span className="font-mono">{s.shell_users.join(', ') || '—'}</span>
+                                </div>
+                                <div>
+                                  <span className="text-slate-400">MySQL ({s.db_users_count}):</span>{' '}
+                                  <span className="font-mono">{s.db_users.join(', ') || '—'}</span>
+                                </div>
+                              </td>
+                              <td className="px-3 py-2 align-top text-slate-300">
+                                <div className="font-semibold text-emerald-300">{s.databases_count}</div>
+                                <div className="font-mono text-[11px]">
+                                  {s.databases.length ? s.databases.join(', ') : '—'}
+                                </div>
+                              </td>
+                              <td className="px-3 py-2 align-top text-[11px] text-slate-300 space-y-0.5">
+                                <div>
+                                  <span className="text-slate-400">Domini ({s.mail_domains_count}):</span>{' '}
+                                  <span className="font-mono">{s.mail_domains.join(', ') || '—'}</span>
+                                </div>
+                                <div>
+                                  <span className="text-slate-400">Caselle ({s.mailboxes_count}):</span>{' '}
+                                  <span className="font-mono">{s.mailboxes.join(', ') || '—'}</span>
+                                </div>
+                                <div>
+                                  <span className="text-slate-400">Alias/Fwd ({s.mail_forwards_count}):</span>{' '}
+                                  <span className="font-mono">{s.mail_forwards.join(', ') || '—'}</span>
+                                </div>
+                              </td>
+                              <td className="px-3 py-2 align-top font-mono text-[11px] text-slate-300 whitespace-nowrap">
+                                {formatMb(s.web_used_mb + s.db_used_mb + s.mail_used_mb)} /{' '}
+                                {formatMb(s.web_quota_mb + s.db_quota_mb + s.mail_quota_mb)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                ));
+              })()}
+            </div>
           </div>
         </div>
       )}

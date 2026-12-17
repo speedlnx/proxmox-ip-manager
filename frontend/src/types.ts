@@ -551,8 +551,15 @@ export interface IspConfigClientServerBreakdown {
   db_quota_mb: number;
   mail_used_mb: number;
   mail_quota_mb: number;
+  panel_users: string[];
   web_domains: string[];
+  ftp_users: string[];
+  shell_users: string[];
+  db_users: string[];
+  databases: string[];
   mail_domains: string[];
+  mailboxes: string[];
+  mail_forwards: string[];
 }
 
 export interface IspConfigClientSummary {

@@ -246,9 +246,16 @@ export const api = {
   syncAllIspConfigServers: () => request<IspConfigSyncResult[]>('/api/ispconfig/sync-all', { method: 'POST' }),
   getIspConfigServerDetail: (vmId: number) =>
     request<IspConfigServerDetail>(`/api/ispconfig/servers/${vmId}/detail`),
-  getIspConfigClientSummary: (params?: { client_id?: number; only_active?: boolean }) => {
+  getIspConfigClientSummary: (params?: {
+    client_id?: number;
+    vm_id?: number;
+    assigned?: 'all' | 'yes' | 'no';
+    only_active?: boolean;
+  }) => {
     const qs = new URLSearchParams();
     if (params?.client_id !== undefined) qs.set('client_id', String(params.client_id));
+    if (params?.vm_id !== undefined) qs.set('vm_id', String(params.vm_id));
+    if (params?.assigned) qs.set('assigned', params.assigned);
     if (params?.only_active !== undefined) qs.set('only_active', String(params.only_active));
     const query = qs.toString();
     return request<IspConfigClientSummary[]>(`/api/ispconfig/client-summary${query ? `?${query}` : ''}`);

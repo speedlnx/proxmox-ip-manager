@@ -1,3 +1,5 @@
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session, selectinload
 
@@ -128,10 +130,18 @@ async def sync_all_ispconfig_servers(db: Session = Depends(get_db)):
 @router.get("/client-summary", response_model=list[IspConfigClientSummaryOut])
 def get_ispconfig_client_summary(
     client_id: int | None = Query(default=None),
+    vm_id: int | None = Query(default=None),
+    assigned: Literal["all", "yes", "no"] = Query(default="all"),
     only_active: bool = Query(default=True),
     db: Session = Depends(get_db),
 ):
-    return build_client_summary(db, client_id=client_id, only_active=only_active)
+    return build_client_summary(
+        db,
+        client_id=client_id,
+        vm_id=vm_id,
+        assigned=assigned,
+        only_active=only_active,
+    )
 
 
 @router.put("/servers/{vm_id}/config", response_model=IspConfigServerSummaryOut)

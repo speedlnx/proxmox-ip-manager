@@ -1084,9 +1084,11 @@ def build_server_detail(db: Session, vm: VirtualMachine) -> IspConfigServerDetai
 def build_client_summary(
     db: Session,
     client_id: int | None = None,
+    vm_id: int | None = None,
+    assigned: str = "all",
     only_active: bool = True,
 ) -> list[IspConfigClientSummaryOut]:
-    vms = (
+    q = (
         db.query(VirtualMachine)
         .options(
             selectinload(VirtualMachine.public_ip),
@@ -1104,9 +1106,10 @@ def build_client_summary(
             VirtualMachine.is_archived.is_(False),
             VirtualMachine.service_type == ISPCONFIG_SERVICE_NAME,
         )
-        .order_by(VirtualMachine.name.asc())
-        .all()
     )
+    if vm_id is not None:
+        q = q.filter(VirtualMachine.id == vm_id)
+    vms = q.order_by(VirtualMachine.name.asc()).all()
 
     c_names = _client_name_map(db)
     # key: effective client_id (None for unassigned) -> vm_id -> breakdown
@@ -1132,7 +1135,9 @@ def build_client_summary(
         for pu in srv.panel_users:
             if only_active and not pu.active:
                 continue
-            get_bk(pu.mapped_client_id, vm).panel_users_count += 1
+            bk = get_bk(pu.mapped_client_id, vm)
+            bk.panel_users_count += 1
+            bk.panel_users.append(pu.username)
 
         for wd in srv.web_domains:
             if only_active and not wd.active:
@@ -1154,7 +1159,9 @@ def build_client_summary(
                 if f.parent_domain_id and f.parent_domain_id in web_did
                 else panel_gid.get(f.sys_groupid or -1)
             )
-            get_bk(eff, vm).ftp_users_count += 1
+            bk = get_bk(eff, vm)
+            bk.ftp_users_count += 1
+            bk.ftp_users.append(f.username)
 
         for s in srv.shell_users:
             if only_active and not s.active:
@@ -1164,11 +1171,15 @@ def build_client_summary(
                 if s.parent_domain_id and s.parent_domain_id in web_did
                 else panel_gid.get(s.sys_groupid or -1)
             )
-            get_bk(eff, vm).shell_users_count += 1
+            bk = get_bk(eff, vm)
+            bk.shell_users_count += 1
+            bk.shell_users.append(s.username)
 
         for u in srv.db_users:
             eff = panel_gid.get(u.sys_groupid or -1)
-            get_bk(eff, vm).db_users_count += 1
+            bk = get_bk(eff, vm)
+            bk.db_users_count += 1
+            bk.db_users.append(u.username)
 
         for d in srv.databases:
             if only_active and not d.active:
@@ -1180,6 +1191,7 @@ def build_client_summary(
                 eff = panel_gid.get(d.sys_groupid or -1)
             bk = get_bk(eff, vm)
             bk.databases_count += 1
+            bk.databases.append(d.database_name)
             if d.used_mb:
                 bk.db_used_mb = round(bk.db_used_mb + d.used_mb, 2)
             if d.quota_mb:
@@ -1199,6 +1211,7 @@ def build_client_summary(
             eff = mail_dom.get(m.domain.lower()) or panel_gid.get(m.sys_groupid or -1)
             bk = get_bk(eff, vm)
             bk.mailboxes_count += 1
+            bk.mailboxes.append(m.email)
             if m.used_mb:
                 bk.mail_used_mb = round(bk.mail_used_mb + m.used_mb, 2)
             if m.quota_mb:
@@ -1208,10 +1221,16 @@ def build_client_summary(
             if only_active and not fw.active:
                 continue
             eff = mail_dom.get(fw.domain.lower()) or panel_gid.get(fw.sys_groupid or -1)
-            get_bk(eff, vm).mail_forwards_count += 1
+            bk = get_bk(eff, vm)
+            bk.mail_forwards_count += 1
+            bk.mail_forwards.append(f"{fw.source} -> {fw.destination}" if fw.destination else fw.source)
 
     out: list[IspConfigClientSummaryOut] = []
     for cid, by_srv in per_client.items():
+        if assigned == "yes" and cid is None:
+            continue
+        if assigned == "no" and cid is not None:
+            continue
         if client_id is not None and cid != client_id:
             continue
         servers_list = list(by_srv.values())
