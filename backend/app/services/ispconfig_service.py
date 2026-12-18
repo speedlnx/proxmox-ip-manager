@@ -332,6 +332,17 @@ class IspConfigClient:
 
         return snap
 
+    @staticmethod
+    def _iter_monitor_rows(raw: Any) -> list[dict[str, Any]]:
+        if isinstance(raw, dict):
+            data = raw.get("data", raw)
+            rows = data.values() if isinstance(data, dict) else (data if isinstance(data, list) else [])
+        elif isinstance(raw, list):
+            rows = raw
+        else:
+            rows = []
+        return [item for item in rows if isinstance(item, dict)]
+
     async def _collect_monitor_stats(
         self,
         client: httpx.AsyncClient,
@@ -339,6 +350,8 @@ class IspConfigClient:
         server_id: int,
         snap: IspConfigSnapshot,
     ) -> None:
+        mon_errors: list[str] = []
+
         async def _get_mon(mon_type: str) -> Any:
             try:
                 return await self._call(
@@ -346,81 +359,79 @@ class IspConfigClient:
                     "monitor_data_get",
                     {"session_id": session_id, "server_id": server_id, "type": mon_type},
                 )
-            except Exception:
+            except Exception as exc:
+                mon_errors.append(f"{mon_type}: {exc}")
                 return None
 
         # Disk usage partitions
         disk_raw = await _get_mon("disk_usage")
-        if isinstance(disk_raw, dict):
-            data = disk_raw.get("data", disk_raw)
-            rows = data.values() if isinstance(data, dict) else (data if isinstance(data, list) else [])
-            for item in rows:
-                if not isinstance(item, dict):
-                    continue
-                fs = str(item.get("filesystem") or item.get("fs") or "")
-                mnt = str(item.get("mounted") or item.get("mountpoint") or "")
-                if not fs and not mnt:
-                    continue
-                total_mb = _parse_size_to_mb(item.get("size") or item.get("total")) or 0.0
-                used_mb = _parse_size_to_mb(item.get("used")) or 0.0
-                avail_mb = _parse_size_to_mb(item.get("available") or item.get("avail")) or 0.0
-                pct_raw = str(item.get("use_percent") or item.get("percent") or "0").rstrip("%")
-                pct = _to_float(pct_raw) or (round((used_mb / total_mb) * 100.0, 1) if total_mb > 0 else 0.0)
-                snap.disk_partitions.append(
-                    {
-                        "filesystem": fs or "disk",
-                        "mountpoint": mnt or "/",
-                        "total_mb": total_mb,
-                        "used_mb": used_mb,
-                        "available_mb": avail_mb,
-                        "used_percent": pct,
-                    }
-                )
+        for item in self._iter_monitor_rows(disk_raw):
+            fs = str(item.get("filesystem") or item.get("fs") or "")
+            mnt = str(item.get("mounted") or item.get("mountpoint") or "")
+            if not fs and not mnt:
+                continue
+            total_mb = _parse_size_to_mb(item.get("size") or item.get("total")) or 0.0
+            used_mb = _parse_size_to_mb(item.get("used")) or 0.0
+            avail_mb = _parse_size_to_mb(item.get("available") or item.get("avail")) or 0.0
+            pct_raw = str(item.get("use_percent") or item.get("percent") or "0").rstrip("%")
+            pct = _to_float(pct_raw) or (round((used_mb / total_mb) * 100.0, 1) if total_mb > 0 else 0.0)
+            snap.disk_partitions.append(
+                {
+                    "filesystem": fs or "disk",
+                    "mountpoint": mnt or "/",
+                    "total_mb": total_mb,
+                    "used_mb": used_mb,
+                    "available_mb": avail_mb,
+                    "used_percent": pct,
+                }
+            )
 
         # Web harddisk quota usage
         hd_raw = await _get_mon("harddisk_quota")
-        if isinstance(hd_raw, dict):
-            data = hd_raw.get("data", hd_raw)
-            rows = data.values() if isinstance(data, dict) else (data if isinstance(data, list) else [])
-            for item in rows:
-                if not isinstance(item, dict):
-                    continue
-                dom = str(item.get("domain") or "").strip().lower()
-                if not dom:
-                    continue
-                used_mb = _kb_to_mb(item.get("used")) or _parse_size_to_mb(item.get("used_mb"))
-                if used_mb is not None:
-                    snap.web_usage_by_domain[dom] = used_mb
+        for item in self._iter_monitor_rows(hd_raw):
+            dom = str(item.get("domain") or "").strip().lower()
+            if not dom:
+                continue
+            used_mb = (
+                _kb_to_mb(item.get("used"))
+                if item.get("used") is not None
+                else _parse_size_to_mb(item.get("used_mb"))
+            )
+            if used_mb is not None:
+                snap.web_usage_by_domain[dom] = used_mb
 
         # Database sizes
         db_raw = await _get_mon("database_size")
-        if isinstance(db_raw, dict):
-            data = db_raw.get("data", db_raw)
-            rows = data.values() if isinstance(data, dict) else (data if isinstance(data, list) else [])
-            for item in rows:
-                if not isinstance(item, dict):
-                    continue
-                dbname = str(item.get("database_name") or item.get("name") or "").strip()
-                if not dbname:
-                    continue
-                used_mb = _bytes_to_mb(item.get("size")) if item.get("size") is not None else _to_float(item.get("used_mb"))
-                if used_mb is not None:
-                    snap.db_usage_by_name[dbname] = used_mb
+        for item in self._iter_monitor_rows(db_raw):
+            dbname = str(item.get("database_name") or item.get("name") or "").strip()
+            if not dbname:
+                continue
+            used_mb = (
+                _bytes_to_mb(item.get("size"))
+                if item.get("size") is not None
+                else _to_float(item.get("used_mb"))
+            )
+            if used_mb is not None:
+                snap.db_usage_by_name[dbname] = used_mb
 
         # Mailbox sizes
         mail_raw = await _get_mon("mail_quota")
-        if isinstance(mail_raw, dict):
-            data = mail_raw.get("data", mail_raw)
-            rows = data.values() if isinstance(data, dict) else (data if isinstance(data, list) else [])
-            for item in rows:
-                if not isinstance(item, dict):
-                    continue
-                email = str(item.get("email") or "").strip().lower()
-                if not email:
-                    continue
-                used_mb = _bytes_to_mb(item.get("used")) if item.get("used") is not None else _to_float(item.get("used_mb"))
-                if used_mb is not None:
-                    snap.mail_usage_by_email[email] = used_mb
+        for item in self._iter_monitor_rows(mail_raw):
+            email = str(item.get("email") or "").strip().lower()
+            if not email:
+                continue
+            used_mb = (
+                _bytes_to_mb(item.get("used"))
+                if item.get("used") is not None
+                else _to_float(item.get("used_mb"))
+            )
+            if used_mb is not None:
+                snap.mail_usage_by_email[email] = used_mb
+
+        if mon_errors:
+            snap.warnings.append(
+                f"Statistiche spazio occupato ISPConfig non disponibili (installa monitor.inc.php sul pannello): {mon_errors[0]}"
+            )
 
 
 async def sync_ispconfig_server(db: Session, server: IspConfigServer) -> IspConfigSyncResult:

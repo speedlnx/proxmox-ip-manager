@@ -1175,3 +1175,38 @@ def test_ispconfig_servers_sync_client_mapping_aliases_quotas_and_summary():
         assert restore_res.status_code == 200
         assert restore_res.json()["restored"]["ispconfig_servers"] == 1
         assert restore_res.json()["restored"]["ispconfig_web_domains"] == 3
+
+
+def test_ispconfig_collect_monitor_stats_and_warning():
+    import asyncio
+    from app.services.ispconfig_service import IspConfigClient, IspConfigSnapshot
+
+    cli = IspConfigClient("https://isp.example.it:8080", "user", "pass")
+
+    # 1. Valid monitor_data_get responses
+    snap = IspConfigSnapshot()
+    responses = {
+        "disk_usage": {"data": [{"filesystem": "/dev/vda1", "mounted": "/", "size": "50G", "used": "10G", "available": "40G", "use_percent": "20%"}]},
+        "harddisk_quota": {"data": {"1": {"domain": "example.it", "used": 20480}}},
+        "database_size": {"data": [{"database_name": "c1db", "size": 5242880}]},
+        "mail_quota": {"data": [{"email": "info@example.it", "used": 10485760}]},
+    }
+
+    async def fake_call(_client, _method, payload):
+        return responses[payload["type"]]
+
+    with patch.object(cli, "_call", side_effect=fake_call):
+        asyncio.run(cli._collect_monitor_stats(MagicMock(), "sess1", 1, snap))
+
+    assert len(snap.disk_partitions) == 1
+    assert snap.web_usage_by_domain["example.it"] == 20.0
+    assert snap.db_usage_by_name["c1db"] == 5.0
+    assert snap.mail_usage_by_email["info@example.it"] == 10.0
+    assert snap.warnings == []
+
+    # 2. Missing monitor_data_get adds clear warning
+    snap_err = IspConfigSnapshot()
+    with patch.object(cli, "_call", side_effect=RuntimeError("Method monitor_data_get does not exist")):
+        asyncio.run(cli._collect_monitor_stats(MagicMock(), "sess1", 1, snap_err))
+    assert len(snap_err.warnings) == 1
+    assert "monitor.inc.php" in snap_err.warnings[0]
