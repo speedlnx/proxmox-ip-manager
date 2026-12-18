@@ -1209,4 +1209,4 @@ def test_ispconfig_collect_monitor_stats_and_warning():
     with patch.object(cli, "_call", side_effect=RuntimeError("Method monitor_data_get does not exist")):
         asyncio.run(cli._collect_monitor_stats(MagicMock(), "sess1", 1, snap_err))
     assert len(snap_err.warnings) == 1
-    assert "monitor.inc.php" in snap_err.warnings[0]
+    assert "custom_monitor.inc.php" in snap_err.warnings[0]

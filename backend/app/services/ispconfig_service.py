@@ -430,7 +430,7 @@ class IspConfigClient:
 
         if mon_errors:
             snap.warnings.append(
-                f"Statistiche spazio occupato ISPConfig non disponibili (installa monitor.inc.php sul pannello): {mon_errors[0]}"
+                f"Statistiche spazio occupato ISPConfig non disponibili (installa custom_monitor.inc.php sul pannello): {mon_errors[0]}"
             )
 
 
