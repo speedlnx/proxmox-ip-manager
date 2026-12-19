@@ -1183,13 +1183,18 @@ def test_ispconfig_collect_monitor_stats_and_warning():
 
     cli = IspConfigClient("https://isp.example.it:8080", "user", "pass")
 
-    # 1. Valid monitor_data_get responses
+    # 1. Valid monitor_data_get responses (nested user map for harddisk_quota, email-keyed mail_quota)
     snap = IspConfigSnapshot()
     responses = {
-        "disk_usage": {"data": [{"filesystem": "/dev/vda1", "mounted": "/", "size": "50G", "used": "10G", "available": "40G", "use_percent": "20%"}]},
-        "harddisk_quota": {"data": {"1": {"domain": "example.it", "used": 20480}}},
+        "disk_usage": {
+            "data": [
+                {"fs": "udev", "mounted": "/dev", "size": "0", "used": "0", "available": "0", "percent": "0%"},
+                {"fs": "/dev/vda1", "mounted": "/", "size": "50GB", "used": "10,5GB", "available": "39,5GB", "percent": "21%"},
+            ]
+        },
+        "harddisk_quota": {"data": {"user": {"web1": {"used": 20480, "soft": 102400, "hard": 102400}}}},
         "database_size": {"data": [{"database_name": "c1db", "size": 5242880}]},
-        "mail_quota": {"data": [{"email": "info@example.it", "used": 10485760}]},
+        "mail_quota": {"data": {"info@example.it": {"used": 10485760}}},
     }
 
     async def fake_call(_client, _method, payload):
@@ -1198,8 +1203,11 @@ def test_ispconfig_collect_monitor_stats_and_warning():
     with patch.object(cli, "_call", side_effect=fake_call):
         asyncio.run(cli._collect_monitor_stats(MagicMock(), "sess1", 1, snap))
 
-    assert len(snap.disk_partitions) == 1
-    assert snap.web_usage_by_domain["example.it"] == 20.0
+    assert len(snap.disk_partitions) == 2
+    assert snap.disk_partitions[0]["mountpoint"] == "/"
+    assert snap.disk_partitions[0]["total_mb"] == 51200.0
+    assert snap.disk_partitions[0]["used_mb"] == 10752.0
+    assert snap.web_usage_by_user["web1"] == 20.0
     assert snap.db_usage_by_name["c1db"] == 5.0
     assert snap.mail_usage_by_email["info@example.it"] == 10.0
     assert snap.warnings == []
