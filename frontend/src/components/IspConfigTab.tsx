@@ -1,11 +1,13 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Database,
   FileText,
+  Forward,
   Globe,
   HardDrive,
   KeyRound,
@@ -22,6 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
+import { SearchableClientSelect } from './SearchableClientSelect';
 import type {
   Client,
   IspConfigClientSummary,
@@ -55,30 +58,6 @@ const escapeHtml = (val: string | number | null | undefined) =>
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
 
-const QuotaBar: React.FC<{ label: string; usedMb: number; quotaMb: number }> = ({ label, usedMb, quotaMb }) => {
-  const pct = quotaMb > 0 ? Math.min(100, Math.round((usedMb / quotaMb) * 100)) : 0;
-  return (
-    <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-1.5">
-      <div className="flex items-center justify-between text-xs">
-        <span className="text-slate-400">{label}</span>
-        <span className="text-slate-200 font-medium">
-          {formatMb(usedMb)} {quotaMb > 0 ? `/ ${formatMb(quotaMb)}` : '(quota illimitata)'}
-        </span>
-      </div>
-      {quotaMb > 0 && (
-        <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden">
-          <div
-            className={`h-full rounded-full ${
-              pct > 90 ? 'bg-rose-500' : pct > 75 ? 'bg-amber-500' : 'bg-indigo-500'
-            }`}
-            style={{ width: `${pct}%` }}
-          />
-        </div>
-      )}
-    </div>
-  );
-};
-
 export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, onNotify }) => {
   const [viewMode, setViewMode] = useState<'servers' | 'clients'>('servers');
   const [servers, setServers] = useState<IspConfigServerSummary[]>([]);
@@ -87,8 +66,8 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
   const [syncingAll, setSyncingAll] = useState(false);
   const [busyVmId, setBusyVmId] = useState<number | null>(null);
 
-  // Shared & summary filters
-  const [serverFilter, setServerFilter] = useState<string>('all');
+  // Shared & summary filters ([] = all servers)
+  const [selectedServerIds, setSelectedServerIds] = useState<number[]>([]);
   const [assignedFilter, setAssignedFilter] = useState<'all' | 'yes' | 'no'>('all');
   const [clientFilter, setClientFilter] = useState<string>('all');
   const [clientSearch, setClientSearch] = useState('');
@@ -109,58 +88,91 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
   const [notes, setNotes] = useState('');
   const [savingConfig, setSavingConfig] = useState(false);
 
-  // Server detail view
-  const [selectedVmId, setSelectedVmId] = useState<number | null>(null);
-  const [detail, setDetail] = useState<IspConfigServerDetail | null>(null);
-  const [loadingDetail, setLoadingDetail] = useState(false);
-  const [detailTab, setDetailTab] = useState<'panel' | 'sites' | 'access' | 'databases' | 'mail'>('sites');
+  // Unified server details across all (or selected) servers
+  const [detailsByVmId, setDetailsByVmId] = useState<Record<number, IspConfigServerDetail>>({});
+  const [loadingDetails, setLoadingDetails] = useState(false);
+  const [detailTab, setDetailTab] = useState<'panel' | 'sites' | 'access' | 'databases' | 'mail' | 'forwards'>('sites');
   const [detailSearch, setDetailSearch] = useState('');
   const [detailOnlyActive, setDetailOnlyActive] = useState(true);
+  const detailSectionRef = useRef<HTMLDivElement | null>(null);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    try {
-      const [srvs, cs] = await Promise.all([
-        api.listIspConfigServers(),
-        api.getIspConfigClientSummary({
-          only_active: onlyActiveSummary,
-          vm_id: serverFilter !== 'all' ? Number(serverFilter) : undefined,
-          assigned: assignedFilter,
-          client_id: clientFilter !== 'all' ? Number(clientFilter) : undefined,
-        }),
-      ]);
-      setServers(srvs);
-      setClientSummaries(cs);
-    } catch (err) {
-      onNotify('error', err instanceof Error ? err.message : 'Errore caricamento server ISPConfig');
-    } finally {
-      setLoading(false);
+  const loadAllDetails = useCallback(async (srvs: IspConfigServerSummary[], silent = false) => {
+    if (srvs.length === 0) {
+      setDetailsByVmId({});
+      return;
     }
-  }, [onlyActiveSummary, serverFilter, assignedFilter, clientFilter, onNotify]);
+    if (!silent) setLoadingDetails(true);
+    try {
+      const results = await Promise.all(
+        srvs.map(async (s) => {
+          try {
+            const d = await api.getIspConfigServerDetail(s.vm_id);
+            return [s.vm_id, d] as const;
+          } catch {
+            return null;
+          }
+        }),
+      );
+      const map: Record<number, IspConfigServerDetail> = {};
+      for (const entry of results) {
+        if (entry) map[entry[0]] = entry[1];
+      }
+      setDetailsByVmId(map);
+    } finally {
+      if (!silent) setLoadingDetails(false);
+    }
+  }, []);
+
+  const loadData = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoading(true);
+      try {
+        const [srvs, cs] = await Promise.all([
+          api.listIspConfigServers(),
+          api.getIspConfigClientSummary({
+            only_active: onlyActiveSummary,
+            vm_id: selectedServerIds.length === 1 ? selectedServerIds[0] : undefined,
+            assigned: assignedFilter,
+            client_id: clientFilter !== 'all' ? Number(clientFilter) : undefined,
+          }),
+        ]);
+        setServers(srvs);
+        setClientSummaries(cs);
+        await loadAllDetails(srvs, silent);
+      } catch (err) {
+        onNotify('error', err instanceof Error ? err.message : 'Errore caricamento server ISPConfig');
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [onlyActiveSummary, selectedServerIds, assignedFilter, clientFilter, onNotify, loadAllDetails],
+  );
 
   useEffect(() => {
     loadData();
   }, [loadData]);
 
-  const loadDetail = useCallback(
-    async (vmId: number) => {
-      setLoadingDetail(true);
-      try {
-        const d = await api.getIspConfigServerDetail(vmId);
-        setDetail(d);
-      } catch (err) {
-        onNotify('error', err instanceof Error ? err.message : 'Errore caricamento dettaglio server');
-      } finally {
-        setLoadingDetail(false);
-      }
-    },
-    [onNotify],
-  );
+  const reloadServerDetail = useCallback(async (vmId: number) => {
+    try {
+      const d = await api.getIspConfigServerDetail(vmId);
+      setDetailsByVmId((prev) => ({ ...prev, [vmId]: d }));
+    } catch {
+      // ignore
+    }
+  }, []);
 
-  const openDetail = async (vmId: number) => {
-    setSelectedVmId(vmId);
-    setDetailSearch('');
-    await loadDetail(vmId);
+  const toggleSelectServer = (vmId: number) => {
+    setSelectedServerIds((prev) =>
+      prev.includes(vmId) ? prev.filter((id) => id !== vmId) : [...prev, vmId],
+    );
+  };
+
+  const handleKpiClick = (tab: 'sites' | 'databases' | 'mail' | 'forwards') => {
+    setViewMode('servers');
+    setDetailTab(tab);
+    setTimeout(() => {
+      detailSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 50);
   };
 
   const openConfigModal = (srv: IspConfigServerSummary) => {
@@ -188,10 +200,8 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
         notes: notes.trim() || null,
       });
       setConfigVm(null);
-      await loadData();
-      if (selectedVmId === configVm.vm_id) {
-        await loadDetail(configVm.vm_id);
-      }
+      await loadData(true);
+      await reloadServerDetail(configVm.vm_id);
       onNotify('success', `Configurazione API ISPConfig salvata per ${configVm.vm_name}.`);
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Errore salvataggio configurazione ISPConfig');
@@ -222,18 +232,15 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
     setBusyVmId(srv.vm_id);
     try {
       const res = await api.syncIspConfigServer(srv.vm_id);
-      await loadData();
+      await loadData(true);
       await onRefresh();
-      if (selectedVmId === srv.vm_id) {
-        await loadDetail(srv.vm_id);
-      }
       const warnMsg = res.warnings.length ? ` (Avvisi: ${res.warnings.length})` : '';
       onNotify(
         'success',
         `Sync ${res.vm_name}: ${res.panel_users} utenti, ${res.web_domains} siti, ${res.databases} DB, ${res.mailboxes} caselle, ${res.mail_forwards} alias/forward.${warnMsg}`,
       );
     } catch (err) {
-      await loadData();
+      await loadData(true);
       onNotify('error', err instanceof Error ? err.message : 'Errore sincronizzazione ISPConfig');
     } finally {
       setBusyVmId(null);
@@ -244,11 +251,8 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
     setSyncingAll(true);
     try {
       const results = await api.syncAllIspConfigServers();
-      await loadData();
+      await loadData(true);
       await onRefresh();
-      if (selectedVmId) {
-        await loadDetail(selectedVmId);
-      }
       onNotify('success', `Sincronizzazione completata su ${results.length} server ISPConfig configurati.`);
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Errore sync globale ISPConfig');
@@ -257,59 +261,120 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
     }
   };
 
-  const handleMapPanelUser = async (id: number, clientId: number | null) => {
+  const runWithPreservedScroll = async (
+    action: () => Promise<void>,
+    vmId: number,
+    successMsg: string,
+    errorMsg: string,
+  ) => {
+    const scrollY = window.scrollY;
     try {
-      await api.assignIspPanelUserClient(id, clientId);
-      await loadData();
-      if (selectedVmId) await loadDetail(selectedVmId);
-      onNotify('success', 'Associazione utente pannello aggiornata.');
+      await action();
+      await Promise.all([loadData(true), reloadServerDetail(vmId)]);
+      onNotify('success', successMsg);
+      requestAnimationFrame(() => window.scrollTo(0, scrollY));
     } catch (err) {
-      onNotify('error', err instanceof Error ? err.message : 'Errore associazione cliente');
+      onNotify('error', err instanceof Error ? err.message : errorMsg);
     }
   };
 
-  const handleMapWebDomain = async (id: number, clientId: number | null) => {
-    try {
-      await api.assignIspWebDomainClient(id, clientId);
-      await loadData();
-      if (selectedVmId) await loadDetail(selectedVmId);
-      onNotify('success', 'Associazione dominio web aggiornata.');
-    } catch (err) {
-      onNotify('error', err instanceof Error ? err.message : 'Errore associazione dominio');
-    }
-  };
+  const handleMapPanelUser = (vmId: number, id: number, clientId: number | null) =>
+    runWithPreservedScroll(
+      () => api.assignIspPanelUserClient(id, clientId).then(() => undefined),
+      vmId,
+      'Associazione utente pannello aggiornata.',
+      'Errore associazione cliente',
+    );
 
-  const handleMapDatabase = async (id: number, clientId: number | null) => {
-    try {
-      await api.assignIspDatabaseClient(id, clientId);
-      await loadData();
-      if (selectedVmId) await loadDetail(selectedVmId);
-      onNotify('success', 'Associazione database aggiornata.');
-    } catch (err) {
-      onNotify('error', err instanceof Error ? err.message : 'Errore associazione database');
-    }
-  };
+  const handleMapWebDomain = (vmId: number, id: number, clientId: number | null) =>
+    runWithPreservedScroll(
+      () => api.assignIspWebDomainClient(id, clientId).then(() => undefined),
+      vmId,
+      'Associazione dominio web aggiornata.',
+      'Errore associazione dominio',
+    );
 
-  const handleMapMailDomain = async (id: number, clientId: number | null) => {
-    try {
-      await api.assignIspMailDomainClient(id, clientId);
-      await loadData();
-      if (selectedVmId) await loadDetail(selectedVmId);
-      onNotify('success', 'Associazione dominio email aggiornata.');
-    } catch (err) {
-      onNotify('error', err instanceof Error ? err.message : 'Errore associazione dominio email');
-    }
-  };
+  const handleMapDatabase = (vmId: number, id: number, clientId: number | null) =>
+    runWithPreservedScroll(
+      () => api.assignIspDatabaseClient(id, clientId).then(() => undefined),
+      vmId,
+      'Associazione database aggiornata.',
+      'Errore associazione database',
+    );
 
-  const filteredServers = useMemo(() => {
-    if (serverFilter === 'all') return servers;
-    return servers.filter((s) => String(s.vm_id) === serverFilter);
-  }, [servers, serverFilter]);
+  const handleMapMailDomain = (vmId: number, id: number, clientId: number | null) =>
+    runWithPreservedScroll(
+      () => api.assignIspMailDomainClient(id, clientId).then(() => undefined),
+      vmId,
+      'Associazione dominio email aggiornata.',
+      'Errore associazione dominio email',
+    );
+
+  const activeServers = useMemo(() => {
+    if (selectedServerIds.length === 0) return servers;
+    return servers.filter((s) => selectedServerIds.includes(s.vm_id));
+  }, [servers, selectedServerIds]);
+
+  const aggregatedDetail = useMemo(() => {
+    const targets = activeServers;
+    return {
+      panel_users: targets.flatMap((s) =>
+        (detailsByVmId[s.vm_id]?.panel_users || []).map((u) => ({ ...u, _serverName: s.vm_name, _vmId: s.vm_id })),
+      ),
+      web_domains: targets.flatMap((s) =>
+        (detailsByVmId[s.vm_id]?.web_domains || []).map((w) => ({ ...w, _serverName: s.vm_name, _vmId: s.vm_id })),
+      ),
+      ftp_users: targets.flatMap((s) =>
+        (detailsByVmId[s.vm_id]?.ftp_users || []).map((f) => ({ ...f, _serverName: s.vm_name, _vmId: s.vm_id })),
+      ),
+      shell_users: targets.flatMap((s) =>
+        (detailsByVmId[s.vm_id]?.shell_users || []).map((sh) => ({ ...sh, _serverName: s.vm_name, _vmId: s.vm_id })),
+      ),
+      db_users: targets.flatMap((s) =>
+        (detailsByVmId[s.vm_id]?.db_users || []).map((du) => ({ ...du, _serverName: s.vm_name, _vmId: s.vm_id })),
+      ),
+      databases: targets.flatMap((s) =>
+        (detailsByVmId[s.vm_id]?.databases || []).map((d) => ({ ...d, _serverName: s.vm_name, _vmId: s.vm_id })),
+      ),
+      mail_domains: targets.flatMap((s) =>
+        (detailsByVmId[s.vm_id]?.mail_domains || []).map((md) => ({ ...md, _serverName: s.vm_name, _vmId: s.vm_id })),
+      ),
+      mailboxes: targets.flatMap((s) =>
+        (detailsByVmId[s.vm_id]?.mailboxes || []).map((m) => ({ ...m, _serverName: s.vm_name, _vmId: s.vm_id })),
+      ),
+      mail_forwards: targets.flatMap((s) =>
+        (detailsByVmId[s.vm_id]?.mail_forwards || []).map((fw) => ({ ...fw, _serverName: s.vm_name, _vmId: s.vm_id })),
+      ),
+    };
+  }, [activeServers, detailsByVmId]);
 
   const filteredSummaries = useMemo(() => {
+    const base =
+      selectedServerIds.length > 1
+        ? clientSummaries
+            .map((c) => {
+              const filteredSrvs = c.servers.filter((s) => selectedServerIds.includes(s.vm_id));
+              if (filteredSrvs.length === 0) return null;
+              return {
+                ...c,
+                total_servers: filteredSrvs.length,
+                total_web_domains: filteredSrvs.reduce((a, s) => a + s.web_domains_count, 0),
+                total_ftp_users: filteredSrvs.reduce((a, s) => a + s.ftp_users_count, 0),
+                total_shell_users: filteredSrvs.reduce((a, s) => a + s.shell_users_count, 0),
+                total_db_users: filteredSrvs.reduce((a, s) => a + s.db_users_count, 0),
+                total_databases: filteredSrvs.reduce((a, s) => a + s.databases_count, 0),
+                total_mail_domains: filteredSrvs.reduce((a, s) => a + s.mail_domains_count, 0),
+                total_mailboxes: filteredSrvs.reduce((a, s) => a + s.mailboxes_count, 0),
+                total_mail_forwards: filteredSrvs.reduce((a, s) => a + s.mail_forwards_count, 0),
+                servers: filteredSrvs,
+              };
+            })
+            .filter((x): x is IspConfigClientSummary => x !== null)
+        : clientSummaries;
+
     const q = clientSearch.trim().toLowerCase();
-    if (!q) return clientSummaries;
-    return clientSummaries.filter((c) => {
+    if (!q) return base;
+    return base.filter((c) => {
       if (c.client_name.toLowerCase().includes(q)) return true;
       return c.servers.some(
         (s) =>
@@ -322,7 +387,7 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
           s.mail_forwards.some((f) => f.toLowerCase().includes(q)),
       );
     });
-  }, [clientSummaries, clientSearch]);
+  }, [clientSummaries, clientSearch, selectedServerIds]);
 
   const filterRow = (
     active: boolean,
@@ -340,9 +405,9 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
 
   const activeFilterLabels = useMemo(() => {
     const labels: string[] = [];
-    if (serverFilter !== 'all') {
-      const srv = servers.find((s) => String(s.vm_id) === serverFilter);
-      if (srv) labels.push(`Server: ${srv.vm_name}`);
+    if (selectedServerIds.length > 0) {
+      const names = activeServers.map((s) => s.vm_name).join(', ');
+      if (names) labels.push(`Server: ${names}`);
     }
     if (assignedFilter === 'yes') labels.push('Cliente associato: Sì');
     if (assignedFilter === 'no') labels.push('Cliente associato: No');
@@ -353,7 +418,7 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
     if (onlyActiveSummary) labels.push('Solo servizi attivi');
     if (clientSearch.trim()) labels.push(`Ricerca: "${clientSearch.trim()}"`);
     return labels;
-  }, [serverFilter, assignedFilter, clientFilter, onlyActiveSummary, clientSearch, servers, clients]);
+  }, [selectedServerIds, activeServers, assignedFilter, clientFilter, onlyActiveSummary, clientSearch, clients]);
 
   const openReportModal = (targets?: IspConfigClientSummary[]) => {
     setReportTargets(targets ?? null);
@@ -485,18 +550,13 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
     isDirect?: boolean,
   ) => (
     <div className="space-y-0.5">
-      <select
-        value={value ?? ''}
-        onChange={(e) => onChange(e.target.value ? Number(e.target.value) : null)}
-        className="px-2 py-1 bg-slate-950 border border-slate-700 rounded text-xs text-slate-100 max-w-[200px]"
-      >
-        <option value="">{inheritedLabel ? `Ereditato (${inheritedLabel})` : '— Non associato —'}</option>
-        {clients.map((c) => (
-          <option key={c.id} value={c.id}>
-            {c.name}
-          </option>
-        ))}
-      </select>
+      <SearchableClientSelect
+        clients={clients}
+        value={value}
+        onChange={(val) => onChange(val ? Number(val) : null)}
+        emptyLabel={inheritedLabel ? `Ereditato (${inheritedLabel})` : '— Non associato —'}
+        className="max-w-[210px]"
+      />
       {isDirect !== undefined && (
         <div className="text-[10px] text-slate-500">
           {isDirect ? 'Override diretto' : inheritedLabel ? `Da utente: ${inheritedLabel}` : 'Nessuno'}
@@ -507,44 +567,85 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
 
   const totals = useMemo(
     () => ({
-      servers: servers.length,
-      sites: servers.reduce((a, s) => a + s.web_domains_active, 0),
-      dbs: servers.reduce((a, s) => a + s.databases_active, 0),
-      mailboxes: servers.reduce((a, s) => a + s.mailboxes_active, 0),
-      forwards: servers.reduce((a, s) => a + s.mail_forwards_active, 0),
+      servers: activeServers.length,
+      sites: activeServers.reduce((a, s) => a + s.web_domains_active, 0),
+      dbs: activeServers.reduce((a, s) => a + s.databases_active, 0),
+      mailboxes: activeServers.reduce((a, s) => a + s.mailboxes_active, 0),
+      forwards: activeServers.reduce((a, s) => a + s.mail_forwards_active, 0),
     }),
-    [servers],
+    [activeServers],
   );
 
   return (
     <div className="space-y-4">
       {/* Top stats */}
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
+        <button
+          type="button"
+          onClick={() => {
+            setSelectedServerIds([]);
+            setViewMode('servers');
+          }}
+          className="text-left bg-slate-900 border border-slate-800 hover:border-slate-600 rounded-xl p-4 transition cursor-pointer"
+        >
           <div className="text-xs text-slate-400">Server ISPConfig</div>
           <div className="text-2xl font-bold text-white mt-1">{totals.servers}</div>
-          <div className="text-xs text-slate-500 mt-1">VM/LXC con servizio ISPConfig</div>
-        </div>
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
+          <div className="text-xs text-slate-500 mt-1">
+            {selectedServerIds.length > 0 ? 'Selezionati (clicca per tutti)' : 'VM/LXC con servizio ISPConfig'}
+          </div>
+        </button>
+        <button
+          type="button"
+          onClick={() => handleKpiClick('sites')}
+          className={`text-left bg-slate-900 border rounded-xl p-4 transition cursor-pointer ${
+            viewMode === 'servers' && detailTab === 'sites'
+              ? 'border-indigo-500 ring-1 ring-indigo-500/40'
+              : 'border-slate-800 hover:border-indigo-500/50'
+          }`}
+        >
           <div className="text-xs text-slate-400">Siti Web Attivi</div>
           <div className="text-2xl font-bold text-indigo-400 mt-1">{totals.sites}</div>
-          <div className="text-xs text-slate-500 mt-1">Domini web configurati</div>
-        </div>
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
+          <div className="text-xs text-slate-500 mt-1">Clicca per vedere tutti i siti</div>
+        </button>
+        <button
+          type="button"
+          onClick={() => handleKpiClick('databases')}
+          className={`text-left bg-slate-900 border rounded-xl p-4 transition cursor-pointer ${
+            viewMode === 'servers' && detailTab === 'databases'
+              ? 'border-emerald-500 ring-1 ring-emerald-500/40'
+              : 'border-slate-800 hover:border-emerald-500/50'
+          }`}
+        >
           <div className="text-xs text-slate-400">Database Attivi</div>
           <div className="text-2xl font-bold text-emerald-400 mt-1">{totals.dbs}</div>
-          <div className="text-xs text-slate-500 mt-1">MySQL / MariaDB</div>
-        </div>
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
+          <div className="text-xs text-slate-500 mt-1">Clicca per vedere tutti i DB</div>
+        </button>
+        <button
+          type="button"
+          onClick={() => handleKpiClick('mail')}
+          className={`text-left bg-slate-900 border rounded-xl p-4 transition cursor-pointer ${
+            viewMode === 'servers' && detailTab === 'mail'
+              ? 'border-sky-500 ring-1 ring-sky-500/40'
+              : 'border-slate-800 hover:border-sky-500/50'
+          }`}
+        >
           <div className="text-xs text-slate-400">Caselle Email Attive</div>
           <div className="text-2xl font-bold text-sky-400 mt-1">{totals.mailboxes}</div>
-          <div className="text-xs text-slate-500 mt-1">Account posta</div>
-        </div>
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
-          <div className="text-xs text-slate-400">Alias & Forward Attivi</div>
+          <div className="text-xs text-slate-500 mt-1">Clicca per vedere tutte le caselle</div>
+        </button>
+        <button
+          type="button"
+          onClick={() => handleKpiClick('forwards')}
+          className={`text-left bg-slate-900 border rounded-xl p-4 transition cursor-pointer ${
+            viewMode === 'servers' && detailTab === 'forwards'
+              ? 'border-amber-500 ring-1 ring-amber-500/40'
+              : 'border-slate-800 hover:border-amber-500/50'
+          }`}
+        >
+          <div className="text-xs text-slate-400">Alias &amp; Forward Attivi</div>
           <div className="text-2xl font-bold text-amber-400 mt-1">{totals.forwards}</div>
-          <div className="text-xs text-slate-500 mt-1">Reindirizzamenti email</div>
-        </div>
+          <div className="text-xs text-slate-500 mt-1">Clicca per vedere tutti gli alias</div>
+        </button>
       </div>
 
       {/* Mode Switcher */}
@@ -605,11 +706,18 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
       {/* Global ISPConfig Filters */}
       <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-wrap items-center gap-3">
         <select
-          value={serverFilter}
-          onChange={(e) => setServerFilter(e.target.value)}
+          value={selectedServerIds.length === 1 ? String(selectedServerIds[0]) : 'all'}
+          onChange={(e) => {
+            const val = e.target.value;
+            setSelectedServerIds(val === 'all' ? [] : [Number(val)]);
+          }}
           className="px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-slate-200"
         >
-          <option value="all">Tutti i server ISPConfig</option>
+          <option value="all">
+            {selectedServerIds.length > 1
+              ? `Selezione multipla (${selectedServerIds.length} server)`
+              : 'Tutti i server ISPConfig'}
+          </option>
           {servers.map((s) => (
             <option key={s.vm_id} value={String(s.vm_id)}>
               {s.vm_name} ({s.public_ip_address || s.private_ip || s.node})
@@ -627,29 +735,24 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
           <option value="no">Cliente associato: No</option>
         </select>
 
-        <select
-          value={clientFilter}
-          onChange={(e) => {
-            const val = e.target.value;
-            setClientFilter(val);
-            if (val !== 'all' && assignedFilter === 'no') {
+        <SearchableClientSelect
+          clients={clients}
+          value={clientFilter === 'all' ? '' : clientFilter}
+          onChange={(val) => {
+            const next = val || 'all';
+            setClientFilter(next);
+            if (next !== 'all' && assignedFilter === 'no') {
               setAssignedFilter('all');
             }
           }}
-          className="px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-slate-200 max-w-[240px]"
-        >
-          <option value="all">Tutti i clienti</option>
-          {clients.map((c) => (
-            <option key={c.id} value={String(c.id)}>
-              {c.name}
-            </option>
-          ))}
-        </select>
+          emptyLabel="Tutti i clienti"
+          className="min-w-[200px] max-w-[260px] py-2 text-sm"
+        />
 
-        {(serverFilter !== 'all' || assignedFilter !== 'all' || clientFilter !== 'all') && (
+        {(selectedServerIds.length > 0 || assignedFilter !== 'all' || clientFilter !== 'all') && (
           <button
             onClick={() => {
-              setServerFilter('all');
+              setSelectedServerIds([]);
               setAssignedFilter('all');
               setClientFilter('all');
             }}
@@ -666,23 +769,23 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
         </div>
       ) : viewMode === 'servers' ? (
         <>
-          {filteredServers.length === 0 ? (
+          {servers.length === 0 ? (
             <div className="bg-slate-900 border border-slate-800 rounded-xl p-8 text-center text-sm text-slate-400">
-              Nessuna VM o LXC trovata per i filtri correnti con tipologia di servizio{' '}
+              Nessuna VM o LXC trovata con tipologia di servizio{' '}
               <span className="text-white font-semibold">ISPConfig</span>. Assegna la tipologia{' '}
               <span className="text-indigo-300">ISPConfig</span> a uno o più server nella scheda{' '}
-              <span className="text-white">VM & LXC</span> per gestirli qui.
+              <span className="text-white">VM &amp; LXC</span> per gestirli qui.
             </div>
           ) : (
             <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-              {filteredServers.map((srv) => {
+              {servers.map((srv) => {
                 const isBusy = busyVmId === srv.vm_id;
-                const isSelected = selectedVmId === srv.vm_id;
+                const isSelected = selectedServerIds.includes(srv.vm_id);
                 return (
                   <div
                     key={srv.vm_id}
                     className={`bg-slate-900 border rounded-xl p-5 space-y-4 transition ${
-                      isSelected ? 'border-indigo-500' : 'border-slate-800'
+                      isSelected ? 'border-indigo-500 ring-1 ring-indigo-500/40' : 'border-slate-800'
                     }`}
                   >
                     <div className="flex flex-wrap items-start justify-between gap-3">
@@ -744,10 +847,15 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
                           </>
                         )}
                         <button
-                          onClick={() => openDetail(srv.vm_id)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-indigo-300 cursor-pointer"
+                          onClick={() => toggleSelectServer(srv.vm_id)}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition ${
+                            isSelected
+                              ? 'bg-indigo-600 text-white'
+                              : 'bg-slate-800 hover:bg-slate-700 text-indigo-300'
+                          }`}
                         >
-                          Dettagli
+                          {isSelected && <Check className="w-3.5 h-3.5" />}
+                          {isSelected ? 'Selezionato' : 'Seleziona'}
                         </button>
                       </div>
                     </div>
@@ -791,12 +899,6 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                      <QuotaBar label="Spazio Web" usedMb={srv.total_web_used_mb} quotaMb={srv.total_web_quota_mb} />
-                      <QuotaBar label="Spazio DB" usedMb={srv.total_db_used_mb} quotaMb={srv.total_db_quota_mb} />
-                      <QuotaBar label="Spazio Email" usedMb={srv.total_mail_used_mb} quotaMb={srv.total_mail_quota_mb} />
-                    </div>
-
                     <div className="text-[11px] text-slate-500 flex justify-between">
                       <span>Ultimo sync: {formatDateTime(srv.last_sync_at)}</span>
                       {srv.disk_partitions.length > 0 && (
@@ -812,50 +914,58 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
             </div>
           )}
 
-          {/* Server Detail Drawer/Panel */}
-          {selectedVmId !== null && (
-            <div className="bg-slate-900 border border-indigo-500/40 rounded-2xl p-5 space-y-4">
+          {/* Unified Detail Panel (all servers by default, or selected servers) */}
+          {servers.length > 0 && (
+            <div ref={detailSectionRef} className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
                 <div>
                   <h3 className="text-lg font-bold text-white">
-                    Dettaglio ISPConfig: {detail?.server.vm_name || '...'}
+                    {selectedServerIds.length === 0
+                      ? `Dettaglio Tutti i Server ISPConfig (${servers.length})`
+                      : selectedServerIds.length === 1
+                        ? `Dettaglio Server: ${activeServers[0]?.vm_name || ''}`
+                        : `Dettaglio Server Selezionati (${activeServers.map((s) => s.vm_name).join(', ')})`}
                   </h3>
                   <p className="text-xs text-slate-400">
                     Associa gli utenti del pannello ai tuoi clienti (eredita su tutte le risorse) oppure fai override su
                     singoli siti, database o domini email.
                   </p>
                 </div>
-                <button
-                  onClick={() => {
-                    setSelectedVmId(null);
-                    setDetail(null);
-                  }}
-                  className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
+                {selectedServerIds.length > 0 && (
+                  <button
+                    onClick={() => setSelectedServerIds([])}
+                    className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 cursor-pointer"
+                  >
+                    Mostra tutti i server
+                  </button>
+                )}
               </div>
 
-              {loadingDetail || !detail ? (
+              {loadingDetails ? (
                 <div className="text-sm text-slate-400 py-4">Caricamento configurazione server...</div>
               ) : (
                 <>
-                  {detail.server.disk_partitions.length > 0 && (
+                  {activeServers.some((s) => s.disk_partitions.length > 0) && (
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-                      {detail.server.disk_partitions.map((p, i) => (
-                        <div key={i} className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs space-y-1">
-                          <div className="flex items-center justify-between">
-                            <span className="inline-flex items-center gap-1 text-slate-300 font-semibold">
-                              <HardDrive className="w-3.5 h-3.5 text-indigo-400" /> {p.mountpoint}
-                            </span>
-                            <span className="text-slate-400">{p.used_percent}%</span>
+                      {activeServers.flatMap((s) =>
+                        s.disk_partitions.map((p, i) => (
+                          <div
+                            key={`${s.vm_id}-${i}`}
+                            className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs space-y-1"
+                          >
+                            <div className="flex items-center justify-between">
+                              <span className="inline-flex items-center gap-1 text-slate-300 font-semibold">
+                                <HardDrive className="w-3.5 h-3.5 text-indigo-400" /> {s.vm_name} · {p.mountpoint}
+                              </span>
+                              <span className="text-slate-400">{p.used_percent}%</span>
+                            </div>
+                            <div className="text-slate-400 font-mono text-[11px] truncate">{p.filesystem}</div>
+                            <div className="text-slate-200">
+                              {formatMb(p.used_mb)} / {formatMb(p.total_mb)}
+                            </div>
                           </div>
-                          <div className="text-slate-400 font-mono text-[11px] truncate">{p.filesystem}</div>
-                          <div className="text-slate-200">
-                            {formatMb(p.used_mb)} / {formatMb(p.total_mb)}
-                          </div>
-                        </div>
-                      ))}
+                        )),
+                      )}
                     </div>
                   )}
 
@@ -864,18 +974,27 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
                     <div className="flex flex-wrap gap-1.5">
                       {(
                         [
-                          { key: 'sites', label: `Siti Web (${detail.web_domains.length})`, icon: Globe },
-                          { key: 'panel', label: `Utenti Pannello (${detail.panel_users.length})`, icon: UserCheck },
+                          { key: 'sites', label: `Siti Web (${aggregatedDetail.web_domains.length})`, icon: Globe },
+                          { key: 'panel', label: `Utenti Pannello (${aggregatedDetail.panel_users.length})`, icon: UserCheck },
                           {
                             key: 'access',
-                            label: `FTP / SSH / MySQL (${detail.ftp_users.length + detail.shell_users.length + detail.db_users.length})`,
+                            label: `FTP / SSH / MySQL (${
+                              aggregatedDetail.ftp_users.length +
+                              aggregatedDetail.shell_users.length +
+                              aggregatedDetail.db_users.length
+                            })`,
                             icon: Terminal,
                           },
-                          { key: 'databases', label: `Database (${detail.databases.length})`, icon: Database },
+                          { key: 'databases', label: `Database (${aggregatedDetail.databases.length})`, icon: Database },
                           {
                             key: 'mail',
-                            label: `Email (${detail.mail_domains.length} dom · ${detail.mailboxes.length} cas · ${detail.mail_forwards.length} fwd)`,
+                            label: `Email (${aggregatedDetail.mail_domains.length} dom · ${aggregatedDetail.mailboxes.length} cas)`,
                             icon: Mail,
+                          },
+                          {
+                            key: 'forwards',
+                            label: `Alias & Forward (${aggregatedDetail.mail_forwards.length})`,
+                            icon: Forward,
                           },
                         ] as const
                       ).map((t) => {
@@ -923,6 +1042,7 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
                       <table className="w-full text-xs text-left">
                         <thead className="bg-slate-950 text-slate-400 uppercase">
                           <tr>
+                            <th className="px-3 py-2">Server</th>
                             <th className="px-3 py-2">Username</th>
                             <th className="px-3 py-2">Azienda / Contatto</th>
                             <th className="px-3 py-2">Email</th>
@@ -931,11 +1051,12 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-800">
-                          {detail.panel_users
+                          {aggregatedDetail.panel_users
                             .filter((u) =>
                               filterRow(
                                 u.active,
                                 u.effective_client_id,
+                                u._serverName,
                                 u.username,
                                 u.company_name,
                                 u.contact_name,
@@ -944,7 +1065,8 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
                               ),
                             )
                             .map((u) => (
-                              <tr key={u.id}>
+                              <tr key={`${u._vmId}-${u.id}`}>
+                                <td className="px-3 py-2 text-slate-400 whitespace-nowrap">{u._serverName}</td>
                                 <td className="px-3 py-2 font-mono text-white">{u.username}</td>
                                 <td className="px-3 py-2 text-slate-300">
                                   {[u.company_name, u.contact_name].filter(Boolean).join(' · ') || '—'}
@@ -956,7 +1078,7 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
                                   </span>
                                 </td>
                                 <td className="px-3 py-2">
-                                  {renderClientSelect(u.mapped_client_id, (cid) => handleMapPanelUser(u.id, cid))}
+                                  {renderClientSelect(u.mapped_client_id, (cid) => handleMapPanelUser(u._vmId, u.id, cid))}
                                 </td>
                               </tr>
                             ))}
@@ -968,28 +1090,35 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
                       <table className="w-full text-xs text-left">
                         <thead className="bg-slate-950 text-slate-400 uppercase">
                           <tr>
+                            <th className="px-3 py-2">Server</th>
                             <th className="px-3 py-2">Dominio</th>
                             <th className="px-3 py-2">Tipo / PHP / SSL</th>
-                            <th className="px-3 py-2">Spazio Usato / Quota</th>
+                            <th className="px-3 py-2">Quota</th>
                             <th className="px-3 py-2">Stato</th>
                             <th className="px-3 py-2">Cliente Associato</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-800">
-                          {detail.web_domains
+                          {aggregatedDetail.web_domains
                             .filter((w) =>
-                              filterRow(w.active, w.effective_client_id, w.domain, w.effective_client_name, w.php_mode),
+                              filterRow(
+                                w.active,
+                                w.effective_client_id,
+                                w._serverName,
+                                w.domain,
+                                w.effective_client_name,
+                                w.php_mode,
+                              ),
                             )
                             .map((w) => (
-                              <tr key={w.id}>
+                              <tr key={`${w._vmId}-${w.id}`}>
+                                <td className="px-3 py-2 text-slate-400 whitespace-nowrap">{w._serverName}</td>
                                 <td className="px-3 py-2 font-semibold text-white">{w.domain}</td>
                                 <td className="px-3 py-2 text-slate-300">
                                   {w.domain_type} · PHP {w.php_mode || '—'} ·{' '}
                                   {w.letsencrypt_enabled ? "Let's Encrypt" : w.ssl_enabled ? 'SSL' : 'No SSL'}
                                 </td>
-                                <td className="px-3 py-2 text-slate-300">
-                                  {formatMb(w.used_mb)} / {formatMb(w.hd_quota_mb)}
-                                </td>
+                                <td className="px-3 py-2 text-slate-300">{formatMb(w.hd_quota_mb)}</td>
                                 <td className="px-3 py-2">
                                   <span className={w.active ? 'text-emerald-400' : 'text-rose-400'}>
                                     {w.active ? 'Attivo' : 'Disattivo'}
@@ -998,7 +1127,7 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
                                 <td className="px-3 py-2">
                                   {renderClientSelect(
                                     w.mapped_client_id,
-                                    (cid) => handleMapWebDomain(w.id, cid),
+                                    (cid) => handleMapWebDomain(w._vmId, w.id, cid),
                                     w.is_direct_mapping ? null : w.effective_client_name,
                                     w.is_direct_mapping,
                                   )}
@@ -1013,21 +1142,22 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
                       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
                         <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-2">
                           <div className="text-xs font-semibold text-indigo-300">
-                            Utenti FTP ({detail.ftp_users.length})
+                            Utenti FTP ({aggregatedDetail.ftp_users.length})
                           </div>
                           <div className="space-y-1.5 max-h-80 overflow-y-auto">
-                            {detail.ftp_users
+                            {aggregatedDetail.ftp_users
                               .filter((f) =>
                                 filterRow(
                                   f.active,
                                   f.effective_client_id,
+                                  f._serverName,
                                   f.username,
                                   f.parent_domain_name,
                                   f.effective_client_name,
                                 ),
                               )
                               .map((f) => (
-                                <div key={f.id} className="p-2 rounded bg-slate-900 border border-slate-800 text-xs">
+                                <div key={`${f._vmId}-${f.id}`} className="p-2 rounded bg-slate-900 border border-slate-800 text-xs">
                                   <div className="flex justify-between">
                                     <span className="font-mono text-white">{f.username}</span>
                                     <span className={f.active ? 'text-emerald-400' : 'text-rose-400'}>
@@ -1035,7 +1165,7 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
                                     </span>
                                   </div>
                                   <div className="text-slate-400">
-                                    {f.parent_domain_name || '—'} · {f.effective_client_name || 'Non associato'}
+                                    {f._serverName} · {f.parent_domain_name || '—'} · {f.effective_client_name || 'Non associato'}
                                   </div>
                                 </div>
                               ))}
@@ -1044,21 +1174,22 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
 
                         <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-2">
                           <div className="text-xs font-semibold text-emerald-300">
-                            Utenti SSH / Shell ({detail.shell_users.length})
+                            Utenti SSH / Shell ({aggregatedDetail.shell_users.length})
                           </div>
                           <div className="space-y-1.5 max-h-80 overflow-y-auto">
-                            {detail.shell_users
+                            {aggregatedDetail.shell_users
                               .filter((s) =>
                                 filterRow(
                                   s.active,
                                   s.effective_client_id,
+                                  s._serverName,
                                   s.username,
                                   s.parent_domain_name,
                                   s.effective_client_name,
                                 ),
                               )
                               .map((s) => (
-                                <div key={s.id} className="p-2 rounded bg-slate-900 border border-slate-800 text-xs">
+                                <div key={`${s._vmId}-${s.id}`} className="p-2 rounded bg-slate-900 border border-slate-800 text-xs">
                                   <div className="flex justify-between">
                                     <span className="font-mono text-white">{s.username}</span>
                                     <span className={s.active ? 'text-emerald-400' : 'text-rose-400'}>
@@ -1066,7 +1197,7 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
                                     </span>
                                   </div>
                                   <div className="text-slate-400">
-                                    {s.parent_domain_name || '—'} ({s.chroot || 'no-chroot'}) ·{' '}
+                                    {s._serverName} · {s.parent_domain_name || '—'} ({s.chroot || 'no-chroot'}) ·{' '}
                                     {s.effective_client_name || 'Non associato'}
                                   </div>
                                 </div>
@@ -1076,15 +1207,19 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
 
                         <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-2">
                           <div className="text-xs font-semibold text-sky-300 flex items-center gap-1">
-                            <KeyRound className="w-3.5 h-3.5" /> Utenti MySQL ({detail.db_users.length})
+                            <KeyRound className="w-3.5 h-3.5" /> Utenti MySQL ({aggregatedDetail.db_users.length})
                           </div>
                           <div className="space-y-1.5 max-h-80 overflow-y-auto">
-                            {detail.db_users
-                              .filter((u) => filterRow(true, u.effective_client_id, u.username, u.effective_client_name))
+                            {aggregatedDetail.db_users
+                              .filter((u) =>
+                                filterRow(true, u.effective_client_id, u._serverName, u.username, u.effective_client_name),
+                              )
                               .map((u) => (
-                                <div key={u.id} className="p-2 rounded bg-slate-900 border border-slate-800 text-xs">
+                                <div key={`${u._vmId}-${u.id}`} className="p-2 rounded bg-slate-900 border border-slate-800 text-xs">
                                   <div className="font-mono text-white">{u.username}</div>
-                                  <div className="text-slate-400">{u.effective_client_name || 'Non associato'}</div>
+                                  <div className="text-slate-400">
+                                    {u._serverName} · {u.effective_client_name || 'Non associato'}
+                                  </div>
                                 </div>
                               ))}
                           </div>
@@ -1096,20 +1231,22 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
                       <table className="w-full text-xs text-left">
                         <thead className="bg-slate-950 text-slate-400 uppercase">
                           <tr>
+                            <th className="px-3 py-2">Server</th>
                             <th className="px-3 py-2">Database</th>
                             <th className="px-3 py-2">Utente DB</th>
                             <th className="px-3 py-2">Sito Collegato</th>
-                            <th className="px-3 py-2">Spazio Usato / Quota</th>
+                            <th className="px-3 py-2">Quota</th>
                             <th className="px-3 py-2">Stato</th>
                             <th className="px-3 py-2">Cliente Associato</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-800">
-                          {detail.databases
+                          {aggregatedDetail.databases
                             .filter((d) =>
                               filterRow(
                                 d.active,
                                 d.effective_client_id,
+                                d._serverName,
                                 d.database_name,
                                 d.database_user,
                                 d.parent_domain_name,
@@ -1117,13 +1254,12 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
                               ),
                             )
                             .map((d) => (
-                              <tr key={d.id}>
+                              <tr key={`${d._vmId}-${d.id}`}>
+                                <td className="px-3 py-2 text-slate-400 whitespace-nowrap">{d._serverName}</td>
                                 <td className="px-3 py-2 font-mono text-white">{d.database_name}</td>
                                 <td className="px-3 py-2 font-mono text-slate-300">{d.database_user || '—'}</td>
                                 <td className="px-3 py-2 text-slate-400">{d.parent_domain_name || '—'}</td>
-                                <td className="px-3 py-2 text-slate-300">
-                                  {formatMb(d.used_mb)} / {formatMb(d.quota_mb)}
-                                </td>
+                                <td className="px-3 py-2 text-slate-300">{formatMb(d.quota_mb)}</td>
                                 <td className="px-3 py-2">
                                   <span className={d.active ? 'text-emerald-400' : 'text-rose-400'}>
                                     {d.active ? 'Attivo' : 'Disattivo'}
@@ -1132,7 +1268,7 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
                                 <td className="px-3 py-2">
                                   {renderClientSelect(
                                     d.mapped_client_id,
-                                    (cid) => handleMapDatabase(d.id, cid),
+                                    (cid) => handleMapDatabase(d._vmId, d.id, cid),
                                     d.is_direct_mapping ? null : d.effective_client_name,
                                     d.is_direct_mapping,
                                   )}
@@ -1147,23 +1283,31 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
                       <div className="space-y-4">
                         <div>
                           <div className="text-xs font-semibold uppercase text-slate-400 mb-2">
-                            Domini Email ({detail.mail_domains.length})
+                            Domini Email ({aggregatedDetail.mail_domains.length})
                           </div>
                           <table className="w-full text-xs text-left">
                             <thead className="bg-slate-950 text-slate-400 uppercase">
                               <tr>
+                                <th className="px-3 py-2">Server</th>
                                 <th className="px-3 py-2">Dominio Email</th>
                                 <th className="px-3 py-2">Stato</th>
                                 <th className="px-3 py-2">Cliente Associato</th>
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-800">
-                              {detail.mail_domains
+                              {aggregatedDetail.mail_domains
                                 .filter((md) =>
-                                  filterRow(md.active, md.effective_client_id, md.domain, md.effective_client_name),
+                                  filterRow(
+                                    md.active,
+                                    md.effective_client_id,
+                                    md._serverName,
+                                    md.domain,
+                                    md.effective_client_name,
+                                  ),
                                 )
                                 .map((md) => (
-                                  <tr key={md.id}>
+                                  <tr key={`${md._vmId}-${md.id}`}>
+                                    <td className="px-3 py-2 text-slate-400 whitespace-nowrap">{md._serverName}</td>
                                     <td className="px-3 py-2 font-semibold text-white">{md.domain}</td>
                                     <td className="px-3 py-2">
                                       <span className={md.active ? 'text-emerald-400' : 'text-rose-400'}>
@@ -1173,7 +1317,7 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
                                     <td className="px-3 py-2">
                                       {renderClientSelect(
                                         md.mapped_client_id,
-                                        (cid) => handleMapMailDomain(md.id, cid),
+                                        (cid) => handleMapMailDomain(md._vmId, md.id, cid),
                                         md.is_direct_mapping ? null : md.effective_client_name,
                                         md.is_direct_mapping,
                                       )}
@@ -1186,30 +1330,37 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
 
                         <div>
                           <div className="text-xs font-semibold uppercase text-slate-400 mb-2">
-                            Caselle Email ({detail.mailboxes.length})
+                            Caselle Email ({aggregatedDetail.mailboxes.length})
                           </div>
                           <table className="w-full text-xs text-left">
                             <thead className="bg-slate-950 text-slate-400 uppercase">
                               <tr>
+                                <th className="px-3 py-2">Server</th>
                                 <th className="px-3 py-2">Email</th>
                                 <th className="px-3 py-2">Nome</th>
-                                <th className="px-3 py-2">Spazio Usato / Quota</th>
+                                <th className="px-3 py-2">Quota</th>
                                 <th className="px-3 py-2">Stato</th>
                                 <th className="px-3 py-2">Cliente</th>
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-800">
-                              {detail.mailboxes
+                              {aggregatedDetail.mailboxes
                                 .filter((m) =>
-                                  filterRow(m.active, m.effective_client_id, m.email, m.name, m.effective_client_name),
+                                  filterRow(
+                                    m.active,
+                                    m.effective_client_id,
+                                    m._serverName,
+                                    m.email,
+                                    m.name,
+                                    m.effective_client_name,
+                                  ),
                                 )
                                 .map((m) => (
-                                  <tr key={m.id}>
+                                  <tr key={`${m._vmId}-${m.id}`}>
+                                    <td className="px-3 py-2 text-slate-400 whitespace-nowrap">{m._serverName}</td>
                                     <td className="px-3 py-2 font-mono text-white">{m.email}</td>
                                     <td className="px-3 py-2 text-slate-300">{m.name || '—'}</td>
-                                    <td className="px-3 py-2 text-slate-300">
-                                      {formatMb(m.used_mb)} / {formatMb(m.quota_mb)}
-                                    </td>
+                                    <td className="px-3 py-2 text-slate-300">{formatMb(m.quota_mb)}</td>
                                     <td className="px-3 py-2">
                                       <span className={m.active ? 'text-emerald-400' : 'text-rose-400'}>
                                         {m.active ? 'Attiva' : 'Disattiva'}
@@ -1221,53 +1372,53 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
                             </tbody>
                           </table>
                         </div>
-
-                        <div>
-                          <div className="text-xs font-semibold uppercase text-slate-400 mb-2">
-                            Alias & Forward Email ({detail.mail_forwards.length})
-                          </div>
-                          <table className="w-full text-xs text-left">
-                            <thead className="bg-slate-950 text-slate-400 uppercase">
-                              <tr>
-                                <th className="px-3 py-2">Tipo</th>
-                                <th className="px-3 py-2">Sorgente</th>
-                                <th className="px-3 py-2">Destinazione</th>
-                                <th className="px-3 py-2">Stato</th>
-                                <th className="px-3 py-2">Cliente</th>
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-slate-800">
-                              {detail.mail_forwards
-                                .filter((fw) =>
-                                  filterRow(
-                                    fw.active,
-                                    fw.effective_client_id,
-                                    fw.source,
-                                    fw.destination,
-                                    fw.effective_client_name,
-                                  ),
-                                )
-                                .map((fw) => (
-                                  <tr key={fw.id}>
-                                    <td className="px-3 py-2">
-                                      <span className="px-1.5 py-0.5 rounded bg-slate-800 text-amber-300">
-                                        {fw.entry_type}
-                                      </span>
-                                    </td>
-                                    <td className="px-3 py-2 font-mono text-white">{fw.source}</td>
-                                    <td className="px-3 py-2 font-mono text-slate-300 break-all">{fw.destination}</td>
-                                    <td className="px-3 py-2">
-                                      <span className={fw.active ? 'text-emerald-400' : 'text-rose-400'}>
-                                        {fw.active ? 'Attivo' : 'Disattivo'}
-                                      </span>
-                                    </td>
-                                    <td className="px-3 py-2 text-slate-300">{fw.effective_client_name || '—'}</td>
-                                  </tr>
-                                ))}
-                            </tbody>
-                          </table>
-                        </div>
                       </div>
+                    )}
+
+                    {detailTab === 'forwards' && (
+                      <table className="w-full text-xs text-left">
+                        <thead className="bg-slate-950 text-slate-400 uppercase">
+                          <tr>
+                            <th className="px-3 py-2">Server</th>
+                            <th className="px-3 py-2">Tipo</th>
+                            <th className="px-3 py-2">Sorgente</th>
+                            <th className="px-3 py-2">Destinazione</th>
+                            <th className="px-3 py-2">Stato</th>
+                            <th className="px-3 py-2">Cliente</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800">
+                          {aggregatedDetail.mail_forwards
+                            .filter((fw) =>
+                              filterRow(
+                                fw.active,
+                                fw.effective_client_id,
+                                fw._serverName,
+                                fw.source,
+                                fw.destination,
+                                fw.effective_client_name,
+                              ),
+                            )
+                            .map((fw) => (
+                              <tr key={`${fw._vmId}-${fw.id}`}>
+                                <td className="px-3 py-2 text-slate-400 whitespace-nowrap">{fw._serverName}</td>
+                                <td className="px-3 py-2">
+                                  <span className="px-1.5 py-0.5 rounded bg-slate-800 text-amber-300">
+                                    {fw.entry_type}
+                                  </span>
+                                </td>
+                                <td className="px-3 py-2 font-mono text-white">{fw.source}</td>
+                                <td className="px-3 py-2 font-mono text-slate-300 break-all">{fw.destination}</td>
+                                <td className="px-3 py-2">
+                                  <span className={fw.active ? 'text-emerald-400' : 'text-rose-400'}>
+                                    {fw.active ? 'Attivo' : 'Disattivo'}
+                                  </span>
+                                </td>
+                                <td className="px-3 py-2 text-slate-300">{fw.effective_client_name || '—'}</td>
+                              </tr>
+                            ))}
+                        </tbody>
+                      </table>
                     )}
                   </div>
                 </>
@@ -1383,7 +1534,7 @@ export const IspConfigTab: React.FC<IspConfigTabProps> = ({ clients, onRefresh, 
                                   <button
                                     onClick={() => {
                                       setViewMode('servers');
-                                      openDetail(s.vm_id);
+                                      setSelectedServerIds([s.vm_id]);
                                     }}
                                     className="font-semibold text-indigo-300 hover:underline cursor-pointer"
                                   >

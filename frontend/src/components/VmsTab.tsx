@@ -1,7 +1,10 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Archive,
+  ArrowDown,
   ArrowLeftRight,
+  ArrowUp,
+  ArrowUpDown,
   CheckCircle2,
   Cloud,
   Cpu,
@@ -17,6 +20,7 @@ import {
   User,
 } from 'lucide-react';
 import { api } from '../api';
+import { SearchableClientSelect } from './SearchableClientSelect';
 import type { Client, CloudflareDnsRecord, PublicIp, ServiceType, VirtualMachine } from '../types';
 
 interface VmsTabProps {
@@ -39,6 +43,8 @@ export const VmsTab: React.FC<VmsTabProps> = ({
   const [search, setSearch] = useState('');
   const [filterOwnership, setFilterOwnership] = useState<'all' | 'direct' | 'client'>('all');
   const [filterType, setFilterType] = useState<'all' | 'qemu' | 'lxc'>('all');
+  const [sortKey, setSortKey] = useState<'name' | 'resources' | 'client' | 'service' | 'private_ip' | 'public_ip'>('name');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [syncing, setSyncing] = useState(false);
 
   const [editingVm, setEditingVm] = useState<VirtualMachine | null>(null);
@@ -102,6 +108,61 @@ export const VmsTab: React.FC<VmsTabProps> = ({
     } finally {
       setSyncing(false);
     }
+  };
+
+  const toggleSort = (key: typeof sortKey) => {
+    if (sortKey === key) {
+      setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortKey(key);
+      setSortDir('asc');
+    }
+  };
+
+  const ipToNum = (ip: string | null | undefined) => {
+    if (!ip) return Number.MAX_SAFE_INTEGER;
+    const parts = ip.split('.');
+    if (parts.length !== 4) return Number.MAX_SAFE_INTEGER;
+    const nums = parts.map(Number);
+    if (nums.some((n) => Number.isNaN(n) || n < 0 || n > 255)) return Number.MAX_SAFE_INTEGER;
+    return ((nums[0] << 24) >>> 0) + (nums[1] << 16) + (nums[2] << 8) + nums[3];
+  };
+
+  const sorted = useMemo(() => {
+    const dir = sortDir === 'asc' ? 1 : -1;
+    return [...filtered].sort((a, b) => {
+      switch (sortKey) {
+        case 'name':
+          return dir * a.name.localeCompare(b.name, 'it', { sensitivity: 'base' });
+        case 'resources': {
+          const av = (a.cpu_cores || 0) * 1_000_000 + (a.memory_mb || 0);
+          const bv = (b.cpu_cores || 0) * 1_000_000 + (b.memory_mb || 0);
+          return dir * (av - bv);
+        }
+        case 'client': {
+          const ac = a.ownership_type === 'client' ? a.client_name || '' : 'Gestione diretta';
+          const bc = b.ownership_type === 'client' ? b.client_name || '' : 'Gestione diretta';
+          return dir * ac.localeCompare(bc, 'it', { sensitivity: 'base' });
+        }
+        case 'service':
+          return dir * (a.service_type || '').localeCompare(b.service_type || '', 'it', { sensitivity: 'base' });
+        case 'private_ip':
+          return dir * (ipToNum(a.private_ip) - ipToNum(b.private_ip));
+        case 'public_ip':
+          return dir * (ipToNum(a.public_ip_address) - ipToNum(b.public_ip_address));
+        default:
+          return 0;
+      }
+    });
+  }, [filtered, sortKey, sortDir]);
+
+  const renderSortIcon = (key: typeof sortKey) => {
+    if (sortKey !== key) return <ArrowUpDown className="w-3.5 h-3.5 text-slate-500" />;
+    return sortDir === 'asc' ? (
+      <ArrowUp className="w-3.5 h-3.5 text-indigo-400" />
+    ) : (
+      <ArrowDown className="w-3.5 h-3.5 text-indigo-400" />
+    );
   };
 
   const openEdit = (vm: VirtualMachine) => {
@@ -451,24 +512,72 @@ export const VmsTab: React.FC<VmsTabProps> = ({
           <table className="w-full text-left text-sm">
             <thead className="bg-slate-950/80 text-slate-400 uppercase text-xs border-b border-slate-800">
               <tr>
-                <th className="px-4 py-3">Macchina</th>
-                <th className="px-4 py-3">Risorse</th>
-                <th className="px-4 py-3">Gestione / Cliente</th>
-                <th className="px-4 py-3">Servizio</th>
-                <th className="px-4 py-3">IP Privato</th>
-                <th className="px-4 py-3">IP Pubblico & MikroTik</th>
+                <th className="px-4 py-3">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('name')}
+                    className="inline-flex items-center gap-1.5 hover:text-slate-200 cursor-pointer uppercase"
+                  >
+                    Macchina {renderSortIcon('name')}
+                  </button>
+                </th>
+                <th className="px-4 py-3">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('resources')}
+                    className="inline-flex items-center gap-1.5 hover:text-slate-200 cursor-pointer uppercase"
+                  >
+                    Risorse {renderSortIcon('resources')}
+                  </button>
+                </th>
+                <th className="px-4 py-3">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('client')}
+                    className="inline-flex items-center gap-1.5 hover:text-slate-200 cursor-pointer uppercase"
+                  >
+                    Gestione / Cliente {renderSortIcon('client')}
+                  </button>
+                </th>
+                <th className="px-4 py-3">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('service')}
+                    className="inline-flex items-center gap-1.5 hover:text-slate-200 cursor-pointer uppercase"
+                  >
+                    Servizio {renderSortIcon('service')}
+                  </button>
+                </th>
+                <th className="px-4 py-3">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('private_ip')}
+                    className="inline-flex items-center gap-1.5 hover:text-slate-200 cursor-pointer uppercase"
+                  >
+                    IP Privato {renderSortIcon('private_ip')}
+                  </button>
+                </th>
+                <th className="px-4 py-3">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('public_ip')}
+                    className="inline-flex items-center gap-1.5 hover:text-slate-200 cursor-pointer uppercase"
+                  >
+                    IP Pubblico &amp; MikroTik {renderSortIcon('public_ip')}
+                  </button>
+                </th>
                 <th className="px-4 py-3 text-right">Azioni</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/70">
-              {filtered.length === 0 ? (
+              {sorted.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="px-4 py-12 text-center text-slate-400">
                     Nessuna VM o LXC trovata. Configura Proxmox nelle Impostazioni e clicca "Sincronizza da Proxmox".
                   </td>
                 </tr>
               ) : (
-                filtered.map((vm) => (
+                sorted.map((vm) => (
                   <tr key={vm.id} className="hover:bg-slate-800/40 transition">
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-2.5">
@@ -660,19 +769,13 @@ export const VmsTab: React.FC<VmsTabProps> = ({
                 <label className="block text-xs font-medium text-slate-400 mb-1">
                   Cliente (Rubrica Fatture in Cloud)
                 </label>
-                <select
+                <SearchableClientSelect
+                  clients={clients}
                   value={editClientId}
-                  onChange={(e) => setEditClientId(e.target.value)}
-                  className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-slate-100"
-                  required
-                >
-                  <option value="">-- Seleziona cliente --</option>
-                  {clients.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name} {c.vat_number ? `(P.IVA ${c.vat_number})` : ''}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setEditClientId}
+                  emptyLabel="-- Seleziona cliente --"
+                  className="w-full py-2 text-sm"
+                />
               </div>
             )}
 
