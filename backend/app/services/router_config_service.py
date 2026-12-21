@@ -5,6 +5,7 @@ import difflib
 import hashlib
 import logging
 from pathlib import Path
+import re
 import ssl
 from typing import Any
 
@@ -65,6 +66,8 @@ ROUTEROS_CONFIG_SECTIONS: list[tuple[str, str]] = [
 VOLATILE_FIELDS = {
     "id",
     ".id",
+    ".nextid",
+    "nextid",
     "bytes",
     "packets",
     "uptime",
@@ -74,6 +77,9 @@ VOLATILE_FIELDS = {
     "rx-packet",
     "tx-drop",
     "rx-drop",
+    "tx-queue-drop",
+    "rx-queue-drop",
+    "fp-rps-drop",
     "tx-error",
     "rx-error",
     "fp-rx-byte",
@@ -87,6 +93,7 @@ VOLATILE_FIELDS = {
     "dynamic",
     "invalid",
     "active",
+    "inactive",
     "last-seen",
     "expires-after",
     "creation-time",
@@ -104,7 +111,67 @@ VOLATILE_FIELDS = {
     "current-tx-bytes",
     "current-rx-bytes",
     "status",
+    # NTP runtime
+    "freq-drift",
+    "synced-server",
+    "synced-stratum",
+    "system-offset",
+    # DNS runtime
+    "cache-used",
+    "dynamic-servers",
+    # IP Pool runtime counters
+    "available",
+    "used",
+    "total",
+    # Bridge / STP runtime state
+    "debug-info",
+    "designated-bridge-id",
+    "designated-cost",
+    "designated-port-id",
+    "discard-transitions",
+    "forward-transitions",
+    "forwarding",
+    "learning",
+    "hw-offload-group",
+    "last-topology-change",
+    "topology-changes",
+    "rx-bpdu",
+    "rx-tc",
+    "tx-bpdu",
+    "tx-tc",
+    "edge-port",
+    "point-to-point-port",
+    "actual-path-cost",
+    "external-fdb-status",
+    "mvrp-applicant-state",
+    "mvrp-registrar-state",
+    "port-id",
+    "role",
+    "root-path-cost",
+    # WireGuard / DHCP lease runtime
+    "rx",
+    "tx",
+    "current-endpoint-address",
+    "current-endpoint-port",
+    "active-address",
+    "active-mac-address",
+    "active-client-id",
+    "active-server",
+    "host-name",
 }
+
+_VOLATILE_SUFFIXES = (
+    "-byte",
+    "-bytes",
+    "-packet",
+    "-packets",
+    "-drop",
+    "-drops",
+    "-error",
+    "-errors",
+)
+
+_SCHEDULER_TIMESTAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}$")
 
 
 def resolve_backups_dir() -> Path:
@@ -136,13 +203,16 @@ def _is_truthy(val: Any) -> bool:
     return str(val).strip().lower() in {"true", "yes", "1"}
 
 
-def _clean_mikrotik_item(item: dict[str, Any]) -> dict[str, str]:
+def _clean_mikrotik_item(item: dict[str, Any], path: str = "") -> dict[str, str]:
     cleaned: dict[str, str] = {}
     for key in sorted(item.keys()):
-        if key.lower() in VOLATILE_FIELDS:
+        low_key = key.lower()
+        if low_key in VOLATILE_FIELDS or low_key.endswith(_VOLATILE_SUFFIXES):
             continue
         val = item[key]
         if val is None or val == "":
+            continue
+        if path == "/system/scheduler" and low_key == "comment" and _SCHEDULER_TIMESTAMP_RE.match(str(val).strip()):
             continue
         if isinstance(val, bool):
             cleaned[key] = "yes" if val else "no"
@@ -185,7 +255,7 @@ def normalize_mikrotik_sections(
                 continue
             if _is_truthy(row.get("dynamic", False)):
                 continue
-            cleaned = _clean_mikrotik_item(row)
+            cleaned = _clean_mikrotik_item(row, path=path)
             if not cleaned:
                 continue
             attrs = " ".join(f"{k}={_format_rsc_value(v)}" for k, v in cleaned.items())

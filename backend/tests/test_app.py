@@ -1218,3 +1218,103 @@ def test_ispconfig_collect_monitor_stats_and_warning():
         asyncio.run(cli._collect_monitor_stats(MagicMock(), "sess1", 1, snap_err))
     assert len(snap_err.warnings) == 1
     assert "custom_monitor.inc.php" in snap_err.warnings[0]
+
+
+def test_router_config_ignores_volatile_runtime_fields():
+    from app.services.router_config_service import compute_config_diff, hash_config_text, normalize_mikrotik_sections
+
+    base_sections = {
+        "/system/ntp/client": {
+            "enabled": True,
+            "freq-drift": "11.232",
+            "mode": "unicast",
+            "servers": "time.ien.it",
+            "synced-server": "time.ien.it",
+            "synced-stratum": "2",
+            "system-offset": "-1.372",
+            "vrf": "main",
+        },
+        "/interface": [
+            {
+                "name": "ether5",
+                "comment": "1-VLAN-UFFICI",
+                "fp-rps-drop": "0",
+                "tx-queue-drop": "252122",
+                "mtu": "1500",
+            }
+        ],
+        "/interface/bridge/port": [
+            {
+                ".nextid": "*3",
+                "bridge": "bridge",
+                "interface": "ether5",
+                "debug-info": "prio 0x80\ntimers: helloWhen: 2",
+                "last-topology-change": "6d14h54m47s",
+                "rx-bpdu": "286155",
+                "rx-tc": "814",
+                "tx-bpdu": "3",
+                "tx-tc": "2",
+                "role": "root-port",
+                "path-cost": "10",
+            }
+        ],
+        "/ip/dns": {"servers": "1.1.1.1", "cache-used": "64", "dynamic-servers": "172.20.10.40"},
+        "/ip/pool": [{"name": "LAN-1", "ranges": "192.168.1.185-192.168.1.192", "available": "0", "total": "61", "used": "61"}],
+        "/system/scheduler": [
+            {"name": "Send Login alert", "comment": "2026-12-17 14:56:26", "on-event": "/system script run check_and_mail"}
+        ],
+    }
+
+    changed_volatile_sections = {
+        "/system/ntp/client": {
+            "enabled": True,
+            "freq-drift": "9.071",
+            "mode": "unicast",
+            "servers": "time.ien.it",
+            "synced-server": "time.ien.it",
+            "synced-stratum": "2",
+            "system-offset": "-1.833",
+            "vrf": "main",
+        },
+        "/interface": [
+            {
+                "name": "ether5",
+                "comment": "1-VLAN-UFFICI",
+                "fp-rps-drop": "1",
+                "tx-queue-drop": "334341",
+                "mtu": "1500",
+            }
+        ],
+        "/interface/bridge/port": [
+            {
+                ".nextid": "*3",
+                "bridge": "bridge",
+                "interface": "ether5",
+                "debug-info": "prio 0x80\ntimers: helloWhen: 1",
+                "last-topology-change": "1w3d16h12m31s",
+                "rx-bpdu": "461141",
+                "rx-tc": "935",
+                "tx-bpdu": "4",
+                "tx-tc": "2",
+                "role": "root-port",
+                "path-cost": "10",
+            }
+        ],
+        "/ip/dns": {"servers": "1.1.1.1", "cache-used": "72", "dynamic-servers": "10.0.0.1"},
+        "/ip/pool": [{"name": "LAN-1", "ranges": "192.168.1.185-192.168.1.192", "available": "1", "total": "61", "used": "60"}],
+        "/system/scheduler": [
+            {"name": "Send Login alert", "comment": "2026-12-19 20:51:05", "on-event": "/system script run check_and_mail"}
+        ],
+    }
+
+    txt1 = normalize_mikrotik_sections(base_sections, identity="r1", firmware_version="7.16")
+    txt2 = normalize_mikrotik_sections(changed_volatile_sections, identity="r1", firmware_version="7.16")
+    assert hash_config_text(txt1) == hash_config_text(txt2)
+    diff_text, added, removed, _ = compute_config_diff(txt1, txt2)
+    assert diff_text == ""
+    assert added == 0 and removed == 0
+
+    # Real config change MUST still be detected
+    real_change = {**changed_volatile_sections, "/ip/dns": {"servers": "9.9.9.9", "cache-used": "72"}}
+    txt3 = normalize_mikrotik_sections(real_change, identity="r1", firmware_version="7.16")
+    assert hash_config_text(txt1) != hash_config_text(txt3)
