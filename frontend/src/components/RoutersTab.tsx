@@ -114,6 +114,7 @@ export const RoutersTab: React.FC<RoutersTabProps> = ({ routers, clients, onRefr
   const [editingRouter, setEditingRouter] = useState<CustomerRouter | null>(null);
   const [form, setForm] = useState<CustomerRouterPayload>(emptyForm());
   const [saving, setSaving] = useState(false);
+  const [detectingModel, setDetectingModel] = useState(false);
 
   const [busyId, setBusyId] = useState<number | null>(null);
   const [checkingAll, setCheckingAll] = useState(false);
@@ -226,6 +227,39 @@ export const RoutersTab: React.FC<RoutersTabProps> = ({ routers, clients, onRefr
       if (protocol === 'ssh') port = 22;
       return { ...prev, api_protocol: protocol, management_port: port };
     });
+  };
+
+  const handleDetectModel = async () => {
+    setDetectingModel(true);
+    try {
+      const info = await api.detectRouterInfo({
+        router_id: editingRouter?.id ?? null,
+        vendor: form.vendor,
+        management_host: form.management_host,
+        management_port: form.management_port,
+        api_protocol: form.api_protocol,
+        use_ssl: form.use_ssl,
+        verify_ssl: form.verify_ssl,
+        rest_url: form.rest_url?.trim() || null,
+        username: form.username?.trim() || null,
+        password: form.password || null,
+      });
+      const detectedModel = info.model || info.board_name || '';
+      setForm((prev) => ({
+        ...prev,
+        model: detectedModel || prev.model || '',
+        firmware_version: info.version || prev.firmware_version || '',
+        serial_number: prev.serial_number || info.serial_number || '',
+      }));
+      onNotify(
+        'success',
+        `Rilevato: ${detectedModel || 'MikroTik'}${info.version ? ` · RouterOS ${info.version}` : ''}`,
+      );
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Rilevamento modello fallito');
+    } finally {
+      setDetectingModel(false);
+    }
   };
 
   const handleSaveRouter = async (e: React.FormEvent) => {
@@ -855,7 +889,19 @@ export const RoutersTab: React.FC<RoutersTabProps> = ({ routers, clients, onRefr
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-slate-400 mb-1">Modello</label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-medium text-slate-400">Modello</label>
+                    {form.vendor === 'mikrotik' && form.api_protocol !== 'ssh' && (
+                      <button
+                        type="button"
+                        onClick={handleDetectModel}
+                        disabled={detectingModel || (!form.management_host.trim() && !form.rest_url?.trim())}
+                        className="text-xs text-indigo-400 hover:text-indigo-300 disabled:opacity-50 cursor-pointer"
+                      >
+                        {detectingModel ? 'Rilevamento...' : 'Rileva da API'}
+                      </button>
+                    )}
+                  </div>
                   <input
                     value={form.model || ''}
                     onChange={(e) => setForm({ ...form, model: e.target.value })}

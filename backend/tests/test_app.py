@@ -1318,3 +1318,81 @@ def test_router_config_ignores_volatile_runtime_fields():
     real_change = {**changed_volatile_sections, "/ip/dns": {"servers": "9.9.9.9", "cache-used": "72"}}
     txt3 = normalize_mikrotik_sections(real_change, identity="r1", firmware_version="7.16")
     assert hash_config_text(txt1) != hash_config_text(txt3)
+
+
+def test_router_detect_info_and_version_check_on_sync():
+    from app.services.router_config_service import MikrotikConfigSnapshot, hash_config_text
+
+    with TestClient(app) as client:
+        # 1. detect-info endpoint
+        with patch(
+            "app.routers.routers.MikrotikConfigReader.test_connection",
+            return_value={
+                "identity": "GW-Sede",
+                "version": "7.15.3 (stable)",
+                "board_name": "RB5009UG+S+",
+                "model": "RB5009UG+S+IN",
+                "serial_number": "SN12345",
+            },
+        ):
+            det = client.post(
+                "/api/routers/detect-info",
+                json={
+                    "vendor": "mikrotik",
+                    "management_host": "192.168.88.1",
+                    "management_port": 8728,
+                    "api_protocol": "routeros_api",
+                    "username": "admin",
+                    "password": "pw",
+                },
+            )
+            assert det.status_code == 200
+            assert det.json()["model"] == "RB5009UG+S+IN"
+            assert det.json()["version"] == "7.15.3 (stable)"
+
+        # 2. Create router and run initial check + version-change check
+        cr = client.post(
+            "/api/routers",
+            json={
+                "name": "GW-Sede",
+                "vendor": "mikrotik",
+                "model": "RB5009UG+S+IN",
+                "management_host": "192.168.88.1",
+                "management_port": 8728,
+                "api_protocol": "routeros_api",
+                "username": "admin",
+                "password": "pw",
+            },
+        )
+        assert cr.status_code == 201
+        rid = cr.json()["id"]
+
+        cfg_v1 = "# Identity: GW-Sede\n# RouterOS: 7.15.3 (stable)\n"
+        snap1 = MikrotikConfigSnapshot(
+            identity="GW-Sede",
+            firmware_version="7.15.3 (stable)",
+            board_name="RB5009UG+S+IN",
+            config_text=cfg_v1,
+            config_hash=hash_config_text(cfg_v1),
+            sections_read=1,
+        )
+        with patch("app.services.router_config_service.MikrotikConfigReader.fetch_config_snapshot", return_value=snap1):
+            c1 = client.post(f"/api/routers/{rid}/check-config")
+            assert c1.status_code == 200
+            assert c1.json()["router"]["firmware_version"] == "7.15.3 (stable)"
+
+        cfg_v2 = "# Identity: GW-Sede\n# RouterOS: 7.16.1 (stable)\n"
+        snap2 = MikrotikConfigSnapshot(
+            identity="GW-Sede",
+            firmware_version="7.16.1 (stable)",
+            board_name="RB5009UG+S+IN",
+            config_text=cfg_v2,
+            config_hash=hash_config_text(cfg_v2),
+            sections_read=1,
+        )
+        with patch("app.services.router_config_service.MikrotikConfigReader.fetch_config_snapshot", return_value=snap2):
+            c2 = client.post(f"/api/routers/{rid}/check-config")
+            assert c2.status_code == 200
+            assert c2.json()["changed"] is True
+            assert "7.15.3 (stable) -> 7.16.1 (stable)" in (c2.json()["diff_summary"] or "")
+            assert c2.json()["router"]["firmware_version"] == "7.16.1 (stable)"

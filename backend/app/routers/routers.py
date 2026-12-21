@@ -4,6 +4,7 @@ import re
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import PlainTextResponse
+from pydantic import BaseModel
 from sqlalchemy import or_
 from sqlalchemy.orm import Session, selectinload
 
@@ -244,6 +245,51 @@ def delete_router(router_id: int, db: Session = Depends(get_db)):
     log_audit(db, "DELETE_ROUTER", "router", f"Eliminato router {name}", entity_id=str(router_id))
 
 
+class RouterDetectRequest(BaseModel):
+    router_id: int | None = None
+    vendor: str = "mikrotik"
+    management_host: str = ""
+    management_port: int = 8728
+    api_protocol: str = "routeros_api"
+    use_ssl: bool = False
+    verify_ssl: bool = False
+    rest_url: str | None = None
+    username: str | None = None
+    password: str | None = None
+
+
+@router.post("/detect-info")
+def detect_router_info(payload: RouterDetectRequest, db: Session = Depends(get_db)):
+    if payload.vendor != "mikrotik":
+        raise HTTPException(
+            status_code=400,
+            detail="Il rilevamento automatico via API è supportato solo per router MikroTik.",
+        )
+
+    password = payload.password or ""
+    if not password and payload.router_id is not None:
+        existing = _get_router_or_404(db, payload.router_id)
+        password = existing.password or ""
+
+    temp_router = CustomerRouter(
+        name="temp-detect",
+        vendor=payload.vendor,
+        management_host=payload.management_host,
+        management_port=payload.management_port,
+        api_protocol=payload.api_protocol,
+        use_ssl=payload.use_ssl,
+        verify_ssl=payload.verify_ssl,
+        rest_url=payload.rest_url,
+        username=payload.username,
+        password=password,
+    )
+    try:
+        info = MikrotikConfigReader(temp_router).test_connection()
+        return {"ok": True, **info}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Rilevamento router fallito: {exc}") from exc
+
+
 @router.post("/{router_id}/test")
 def test_router_connection(router_id: int, db: Session = Depends(get_db)):
     obj = _get_router_or_404(db, router_id)
@@ -256,8 +302,9 @@ def test_router_connection(router_id: int, db: Session = Depends(get_db)):
         info = MikrotikConfigReader(obj).test_connection()
         if info.get("version"):
             obj.firmware_version = str(info["version"])
-        if info.get("board_name") and not obj.model:
-            obj.model = str(info["board_name"])
+        detected_model = info.get("model") or info.get("board_name")
+        if detected_model and not obj.model:
+            obj.model = str(detected_model)
         obj.last_error = None
         db.commit()
         return {"ok": True, "info": info}

@@ -193,6 +193,26 @@ export const api = {
   deleteRouter: (routerId: number) => request<void>(`/api/routers/${routerId}`, { method: 'DELETE' }),
   testRouter: (routerId: number) =>
     request<{ ok: boolean; info: Record<string, unknown> }>(`/api/routers/${routerId}/test`, { method: 'POST' }),
+  detectRouterInfo: (body: {
+    router_id?: number | null;
+    vendor: string;
+    management_host: string;
+    management_port: number;
+    api_protocol: string;
+    use_ssl: boolean;
+    verify_ssl: boolean;
+    rest_url?: string | null;
+    username?: string | null;
+    password?: string | null;
+  }) =>
+    request<{
+      ok: boolean;
+      identity?: string | null;
+      version?: string | null;
+      board_name?: string | null;
+      model?: string | null;
+      serial_number?: string | null;
+    }>('/api/routers/detect-info', { method: 'POST', body: JSON.stringify(body) }),
   backupRouterLive: (routerId: number) =>
     request<RouterConfigBackupDetail>(`/api/routers/${routerId}/backup`, { method: 'POST' }),
   createManualRouterBackup: (routerId: number, body: { config_text: string; notes?: string | null }) =>

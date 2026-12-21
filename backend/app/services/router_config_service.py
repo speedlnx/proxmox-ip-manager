@@ -381,6 +381,8 @@ class MikrotikConfigReader:
                 r_res.raise_for_status()
                 resource = r_res.json()
                 identity = None
+                rb_model = None
+                rb_serial = None
                 try:
                     r_id = client.get(f"{base}/system/identity")
                     if r_id.status_code == 200:
@@ -391,10 +393,24 @@ class MikrotikConfigReader:
                             identity = id_data[0].get("name")
                 except Exception:
                     pass
+                try:
+                    r_rb = client.get(f"{base}/system/routerboard")
+                    if r_rb.status_code == 200:
+                        rb_data = r_rb.json()
+                        if isinstance(rb_data, list) and rb_data:
+                            rb_data = rb_data[0]
+                        if isinstance(rb_data, dict):
+                            rb_model = rb_data.get("model") or None
+                            rb_serial = rb_data.get("serial-number") or None
+                except Exception:
+                    pass
+                board_name = resource.get("board-name") if isinstance(resource, dict) else None
                 return {
                     "identity": identity,
                     "version": resource.get("version") if isinstance(resource, dict) else None,
-                    "board_name": resource.get("board-name") if isinstance(resource, dict) else None,
+                    "board_name": board_name,
+                    "model": rb_model or board_name,
+                    "serial_number": rb_serial,
                     "architecture": resource.get("architecture-name") if isinstance(resource, dict) else None,
                     "uptime": resource.get("uptime") if isinstance(resource, dict) else None,
                 }
@@ -405,16 +421,28 @@ class MikrotikConfigReader:
             res_list = api.get_resource("/system/resource").get()
             resource = res_list[0] if res_list else {}
             identity = None
+            rb_model = None
+            rb_serial = None
             try:
                 id_list = api.get_resource("/system/identity").get()
                 if id_list:
                     identity = id_list[0].get("name")
             except Exception:
                 pass
+            try:
+                rb_list = api.get_resource("/system/routerboard").get()
+                if rb_list:
+                    rb_model = rb_list[0].get("model") or None
+                    rb_serial = rb_list[0].get("serial-number") or None
+            except Exception:
+                pass
+            board_name = resource.get("board-name")
             return {
                 "identity": identity,
                 "version": resource.get("version"),
-                "board_name": resource.get("board-name"),
+                "board_name": board_name,
+                "model": rb_model or board_name,
+                "serial_number": rb_serial,
                 "architecture": resource.get("architecture-name"),
                 "uptime": resource.get("uptime"),
             }
@@ -442,6 +470,16 @@ class MikrotikConfigReader:
                 if isinstance(resource, dict):
                     firmware_version = resource.get("version")
                     board_name = resource.get("board-name")
+                try:
+                    r_rb = client.get(f"{base}/system/routerboard")
+                    if r_rb.status_code == 200:
+                        rb_data = r_rb.json()
+                        if isinstance(rb_data, list) and rb_data:
+                            rb_data = rb_data[0]
+                        if isinstance(rb_data, dict) and rb_data.get("model"):
+                            board_name = rb_data.get("model")
+                except Exception:
+                    pass
 
                 for _, path in ROUTEROS_CONFIG_SECTIONS:
                     try:
@@ -460,6 +498,12 @@ class MikrotikConfigReader:
                 if res_list:
                     firmware_version = res_list[0].get("version")
                     board_name = res_list[0].get("board-name")
+                try:
+                    rb_list = api.get_resource("/system/routerboard").get()
+                    if rb_list and rb_list[0].get("model"):
+                        board_name = rb_list[0].get("model")
+                except Exception:
+                    pass
 
                 for _, path in ROUTEROS_CONFIG_SECTIONS:
                     try:
@@ -663,12 +707,19 @@ def check_router_config(
             error=str(exc),
         )
 
+    prev_firmware_version = router.firmware_version
     router.last_check_at = now
     router.last_error = None
     if snapshot.firmware_version:
         router.firmware_version = snapshot.firmware_version
     if snapshot.board_name and not router.model:
         router.model = snapshot.board_name
+
+    version_changed = bool(
+        snapshot.firmware_version
+        and prev_firmware_version
+        and snapshot.firmware_version != prev_firmware_version
+    )
 
     latest_backup = (
         db.query(RouterConfigBackup)
@@ -701,7 +752,8 @@ def check_router_config(
             db,
             "ROUTER_BACKUP",
             "router",
-            f"Creato backup iniziale v{backup.version} per router {router.name}",
+            f"Creato backup iniziale v{backup.version} per router {router.name}"
+            f"{f' (RouterOS {snapshot.firmware_version})' if snapshot.firmware_version else ''}",
             entity_id=str(router.id),
         )
         return RouterCheckResult(
@@ -711,7 +763,7 @@ def check_router_config(
             backup_created=RouterConfigBackupOut.model_validate(backup),
         )
 
-    if latest_backup.config_hash == snapshot.config_hash:
+    if latest_backup.config_hash == snapshot.config_hash and not version_changed:
         router.last_check_status = "ok"
         router.has_unacknowledged_changes = False
         router.latest_diff_summary = None
@@ -732,6 +784,9 @@ def check_router_config(
         from_label=f"v{latest_backup.version} (salvata)",
         to_label="live (attuale)",
     )
+    if version_changed:
+        ver_note = f"RouterOS: {prev_firmware_version} -> {snapshot.firmware_version}"
+        diff_summary = f"{ver_note} | {diff_summary}" if diff_text else ver_note
 
     should_save = router.auto_save_on_change if save_if_changed is None else save_if_changed
     created_backup: RouterConfigBackup | None = None
