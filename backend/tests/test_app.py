@@ -1326,7 +1326,7 @@ def test_router_detect_info_and_version_check_on_sync():
     with TestClient(app) as client:
         # 1. detect-info endpoint
         with patch(
-            "app.routers.routers.MikrotikConfigReader.test_connection",
+            "app.services.router_config_service.MikrotikConfigReader.test_connection",
             return_value={
                 "identity": "GW-Sede",
                 "version": "7.15.3 (stable)",
@@ -1396,3 +1396,73 @@ def test_router_detect_info_and_version_check_on_sync():
             assert c2.json()["changed"] is True
             assert "7.15.3 (stable) -> 7.16.1 (stable)" in (c2.json()["diff_summary"] or "")
             assert c2.json()["router"]["firmware_version"] == "7.16.1 (stable)"
+
+
+def test_unifi_detect_info_and_config_snapshot():
+    import httpx
+    from app.models import CustomerRouter
+    from app.services.router_config_service import UniFiConfigReader
+
+    router = CustomerRouter(
+        name="UDM Sede",
+        vendor="ubiquiti",
+        management_host="192.168.1.1",
+        management_port=443,
+        api_protocol="unifi_api",
+        use_ssl=True,
+        verify_ssl=False,
+        username="localadmin",
+        password="secret",
+    )
+    reader = UniFiConfigReader(router)
+
+    mock_http = MagicMock()
+    mock_http.__enter__ = MagicMock(return_value=mock_http)
+    mock_http.__exit__ = MagicMock(return_value=None)
+    mock_http.headers = {}
+    mock_http.post.return_value = httpx.Response(
+        200,
+        headers={"x-csrf-token": "tok123"},
+        request=httpx.Request("POST", "https://192.168.1.1/api/auth/login"),
+    )
+
+    def fake_get(url, **kwargs):
+        if url.endswith("/stat/device"):
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "name": "UDM-Pro-Sede",
+                            "type": "udm",
+                            "model": "UDMPRO",
+                            "version": "4.0.21",
+                            "serial": "UDM123456",
+                            "wan1": {"ip": "203.0.113.10"},
+                        }
+                    ]
+                },
+                request=httpx.Request("GET", url),
+            )
+        if url.endswith("/rest/networkconf"):
+            return httpx.Response(
+                200,
+                json={"data": [{"_id": "abc", "name": "LAN", "ip_subnet": "192.168.1.1/24", "uptime": 12345}]},
+                request=httpx.Request("GET", url),
+            )
+        return httpx.Response(200, json={"data": []}, request=httpx.Request("GET", url))
+
+    mock_http.get.side_effect = fake_get
+
+    with patch("app.services.router_config_service.httpx.Client", return_value=mock_http):
+        info = reader.test_connection()
+        assert info["model"] == "UDMPRO"
+        assert info["version"] == "4.0.21"
+        assert info["serial_number"] == "UDM123456"
+
+        snap = reader.fetch_config_snapshot()
+        assert snap.board_name == "UDMPRO"
+        assert snap.firmware_version == "4.0.21"
+        assert "[networkconf]" in snap.config_text
+        assert "192.168.1.1/24" in snap.config_text
+        assert "uptime" not in snap.config_text

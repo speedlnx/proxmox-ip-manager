@@ -638,11 +638,11 @@ export const RoutersTab: React.FC<RoutersTabProps> = ({ routers, clients, onRefr
         <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={handleCheckAll}
-            disabled={checkingAll || mikrotikCount === 0}
+            disabled={checkingAll || routers.every((r) => r.vendor !== 'mikrotik' && r.api_protocol !== 'unifi_api')}
             className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-sm font-medium text-slate-100 transition cursor-pointer"
           >
             <RefreshCw className={`w-4 h-4 ${checkingAll ? 'animate-spin' : ''}`} />
-            {checkingAll ? 'Controllo in corso...' : 'Controlla tutti MikroTik'}
+            {checkingAll ? 'Controllo in corso...' : 'Controlla tutti via API'}
           </button>
           <button
             onClick={openCreate}
@@ -753,7 +753,7 @@ export const RoutersTab: React.FC<RoutersTabProps> = ({ routers, clients, onRefr
                       </td>
 
                       <td className="px-4 py-3">
-                        {r.vendor === 'mikrotik' ? (
+                        {r.vendor === 'mikrotik' || r.api_protocol === 'unifi_api' ? (
                           <div className="text-xs">
                             {r.auto_check_enabled ? (
                               <span className="inline-flex items-center gap-1 text-emerald-300">
@@ -773,7 +773,7 @@ export const RoutersTab: React.FC<RoutersTabProps> = ({ routers, clients, onRefr
 
                       <td className="px-4 py-3 text-right">
                         <div className="inline-flex items-center gap-1.5">
-                          {r.vendor === 'mikrotik' && (
+                          {(r.vendor === 'mikrotik' || r.api_protocol === 'unifi_api') && (
                             <>
                               <button
                                 onClick={() => handleTest(r)}
@@ -891,7 +891,7 @@ export const RoutersTab: React.FC<RoutersTabProps> = ({ routers, clients, onRefr
                 <div>
                   <div className="flex items-center justify-between mb-1">
                     <label className="block text-xs font-medium text-slate-400">Modello</label>
-                    {form.vendor === 'mikrotik' && form.api_protocol !== 'ssh' && (
+                    {(form.vendor === 'mikrotik' ? form.api_protocol !== 'ssh' : form.api_protocol === 'unifi_api') && (
                       <button
                         type="button"
                         onClick={handleDetectModel}
@@ -1041,10 +1041,10 @@ export const RoutersTab: React.FC<RoutersTabProps> = ({ routers, clients, onRefr
                 </label>
               </div>
 
-              {form.vendor === 'mikrotik' && (
+              {(form.vendor === 'mikrotik' || form.api_protocol === 'unifi_api') && (
                 <div className="p-4 rounded-xl bg-slate-950/70 border border-slate-800 space-y-3">
                   <div className="text-xs font-semibold uppercase text-indigo-300">
-                    Trigger & Monitoraggio Configurazione MikroTik
+                    Trigger & Monitoraggio Configurazione ({form.vendor === 'mikrotik' ? 'MikroTik' : 'UniFi'})
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <label className="inline-flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
@@ -1137,7 +1137,7 @@ export const RoutersTab: React.FC<RoutersTabProps> = ({ routers, clients, onRefr
               </div>
 
               <div className="flex items-center gap-2">
-                {inspectRouter.vendor === 'mikrotik' && (
+                {(inspectRouter.vendor === 'mikrotik' || inspectRouter.api_protocol === 'unifi_api') && (
                   <>
                     <button
                       onClick={() => handleCheckSingle(inspectRouter)}

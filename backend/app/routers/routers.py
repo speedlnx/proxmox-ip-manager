@@ -25,10 +25,10 @@ from app.schemas.schemas import (
     RouterTriggerRequest,
 )
 from app.services.router_config_service import (
-    MikrotikConfigReader,
     check_router_config,
     compute_config_diff,
     create_router_backup,
+    get_router_config_reader,
     router_to_out,
     run_batch_router_checks,
 )
@@ -150,7 +150,12 @@ def check_all_mikrotik_routers(
     routers = (
         db.query(CustomerRouter)
         .options(selectinload(CustomerRouter.client), selectinload(CustomerRouter.backups))
-        .filter(CustomerRouter.vendor == "mikrotik")
+        .filter(
+            or_(
+                CustomerRouter.vendor == "mikrotik",
+                (CustomerRouter.vendor == "ubiquiti") & (CustomerRouter.api_protocol == "unifi_api"),
+            )
+        )
         .order_by(CustomerRouter.name.asc())
         .all()
     )
@@ -167,7 +172,12 @@ def run_router_trigger(
     q = (
         db.query(CustomerRouter)
         .options(selectinload(CustomerRouter.client), selectinload(CustomerRouter.backups))
-        .filter(CustomerRouter.vendor == "mikrotik")
+        .filter(
+            or_(
+                CustomerRouter.vendor == "mikrotik",
+                (CustomerRouter.vendor == "ubiquiti") & (CustomerRouter.api_protocol == "unifi_api"),
+            )
+        )
     )
     if req.router_id is not None:
         q = q.filter(CustomerRouter.id == req.router_id)
@@ -260,10 +270,10 @@ class RouterDetectRequest(BaseModel):
 
 @router.post("/detect-info")
 def detect_router_info(payload: RouterDetectRequest, db: Session = Depends(get_db)):
-    if payload.vendor != "mikrotik":
+    if payload.vendor not in {"mikrotik", "ubiquiti"}:
         raise HTTPException(
             status_code=400,
-            detail="Il rilevamento automatico via API è supportato solo per router MikroTik.",
+            detail="Il rilevamento automatico via API è supportato per MikroTik e Ubiquiti UniFi.",
         )
 
     password = payload.password or ""
@@ -284,7 +294,7 @@ def detect_router_info(payload: RouterDetectRequest, db: Session = Depends(get_d
         password=password,
     )
     try:
-        info = MikrotikConfigReader(temp_router).test_connection()
+        info = get_router_config_reader(temp_router).test_connection()
         return {"ok": True, **info}
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Rilevamento router fallito: {exc}") from exc
@@ -293,37 +303,39 @@ def detect_router_info(payload: RouterDetectRequest, db: Session = Depends(get_d
 @router.post("/{router_id}/test")
 def test_router_connection(router_id: int, db: Session = Depends(get_db)):
     obj = _get_router_or_404(db, router_id)
-    if obj.vendor != "mikrotik":
+    if obj.vendor not in {"mikrotik", "ubiquiti"}:
         raise HTTPException(
             status_code=400,
-            detail="Il test API automatico è disponibile per router MikroTik. Per Ubiquiti usa la gestione manuale o note/backup.",
+            detail="Il test API automatico è disponibile solo per router MikroTik e Ubiquiti UniFi.",
         )
     try:
-        info = MikrotikConfigReader(obj).test_connection()
+        info = get_router_config_reader(obj).test_connection()
         if info.get("version"):
             obj.firmware_version = str(info["version"])
         detected_model = info.get("model") or info.get("board_name")
         if detected_model and not obj.model:
             obj.model = str(detected_model)
+        if info.get("serial_number") and not obj.serial_number:
+            obj.serial_number = str(info["serial_number"])
         obj.last_error = None
         db.commit()
         return {"ok": True, "info": info}
     except Exception as exc:
         obj.last_error = str(exc)
         db.commit()
-        raise HTTPException(status_code=400, detail=f"Connessione MikroTik fallita: {exc}") from exc
+        raise HTTPException(status_code=400, detail=f"Connessione router fallita: {exc}") from exc
 
 
 @router.post("/{router_id}/backup", response_model=RouterConfigBackupDetailOut, status_code=201)
-def create_live_mikrotik_backup(router_id: int, db: Session = Depends(get_db)):
+def create_live_router_backup(router_id: int, db: Session = Depends(get_db)):
     obj = _get_router_or_404(db, router_id)
-    if obj.vendor != "mikrotik":
+    if obj.vendor not in {"mikrotik", "ubiquiti"}:
         raise HTTPException(
             status_code=400,
-            detail="Il backup automatico via API è disponibile per router MikroTik. Usa il caricamento manuale per Ubiquiti.",
+            detail="Il backup automatico via API è disponibile per router MikroTik e Ubiquiti UniFi.",
         )
     try:
-        snapshot = MikrotikConfigReader(obj).fetch_config_snapshot()
+        snapshot = get_router_config_reader(obj).fetch_config_snapshot()
     except Exception as exc:
         obj.last_error = str(exc)
         obj.last_check_status = "error"
@@ -516,10 +528,10 @@ def check_single_router_config(
     db: Session = Depends(get_db),
 ):
     obj = _get_router_or_404(db, router_id)
-    if obj.vendor != "mikrotik":
+    if obj.vendor not in {"mikrotik", "ubiquiti"}:
         raise HTTPException(
             status_code=400,
-            detail="Il rilevamento automatico delle modifiche è supportato per router MikroTik.",
+            detail="Il rilevamento automatico delle modifiche è supportato per MikroTik e Ubiquiti UniFi.",
         )
     save_if_changed = payload.save_if_changed if payload else None
     return check_router_config(db, obj, trigger_type="manual", save_if_changed=save_if_changed)
@@ -532,10 +544,10 @@ def trigger_single_router_check(
     db: Session = Depends(get_db),
 ):
     obj = _get_router_or_404(db, router_id)
-    if obj.vendor != "mikrotik":
+    if obj.vendor not in {"mikrotik", "ubiquiti"}:
         raise HTTPException(
             status_code=400,
-            detail="Il trigger automatico è supportato per router MikroTik.",
+            detail="Il trigger automatico è supportato per MikroTik e Ubiquiti UniFi.",
         )
     save_if_changed = payload.save_if_changed if payload else None
     return check_router_config(db, obj, trigger_type="api_trigger", save_if_changed=save_if_changed)

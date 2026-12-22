@@ -9,6 +9,8 @@ import re
 import ssl
 from typing import Any
 
+from urllib.parse import urlparse
+
 import httpx
 import routeros_api
 from sqlalchemy.orm import Session
@@ -536,6 +538,215 @@ class MikrotikConfigReader:
         )
 
 
+UNIFI_CONFIG_ENDPOINTS: list[tuple[str, str]] = [
+    ("networkconf", "rest/networkconf"),
+    ("portforward", "rest/portforward"),
+    ("firewallrule", "rest/firewallrule"),
+    ("firewallgroup", "rest/firewallgroup"),
+    ("routing", "rest/routing"),
+    ("dynamicdns", "rest/dynamicdns"),
+    ("wlanconf", "rest/wlanconf"),
+]
+
+UNIFI_VOLATILE_FIELDS = {
+    "_id",
+    "site_id",
+    "attr_hidden_id",
+    "attr_no_delete",
+    "attr_no_edit",
+    "last_seen",
+    "uptime",
+    "tx_bytes",
+    "rx_bytes",
+}
+
+
+class UniFiConfigReader:
+    """Read-only client to test connectivity and export config snapshots from Ubiquiti UniFi gateways/controllers."""
+
+    def __init__(self, router: CustomerRouter):
+        self.router = router
+        self.host = (router.management_host or "").strip()
+        self.port = router.management_port or 443
+        self.rest_url = (router.rest_url or "").strip().rstrip("/")
+        self.username = (router.username or "").strip()
+        self.password = router.password or ""
+        self.use_ssl = bool(router.use_ssl)
+        self.verify_ssl = bool(router.verify_ssl)
+
+    def validate_config(self) -> None:
+        if self.router.vendor != "ubiquiti" or self.router.api_protocol != "unifi_api":
+            raise ValueError("La lettura automatica UniFi richiede vendor 'ubiquiti' e protocollo 'unifi_api'.")
+        if not self.rest_url and not self.host:
+            raise ValueError("Configurazione UniFi incompleta: imposta Host/IP o URL.")
+        if not self.password:
+            raise ValueError("Configurazione UniFi incompleta: imposta Password (o API Key).")
+
+    def _base_and_site(self) -> tuple[str, str]:
+        site = "default"
+        if self.rest_url:
+            raw = self.rest_url
+            if not raw.startswith("http://") and not raw.startswith("https://"):
+                raw = f"{'https' if self.use_ssl else 'http'}://{raw}"
+            parsed = urlparse(raw)
+            base = f"{parsed.scheme}://{parsed.netloc}"
+            m = re.search(r"/api/s/([^/]+)", parsed.path)
+            if m:
+                site = m.group(1)
+            return base, site
+
+        scheme = "https" if self.use_ssl else "http"
+        port_part = f":{self.port}" if self.port and self.port not in (80, 443) else ""
+        return f"{scheme}://{self.host}{port_part}", site
+
+    def _login_and_prefix(self, client: httpx.Client) -> str:
+        base, site = self._base_and_site()
+        # API Key mode when username is omitted
+        if not self.username and self.password:
+            client.headers["X-API-KEY"] = self.password
+            for prefix in (f"{base}/proxy/network/api/s/{site}", f"{base}/api/s/{site}"):
+                r = client.get(f"{prefix}/stat/device")
+                if r.status_code == 200:
+                    return prefix
+            raise ValueError("API Key UniFi non valida o endpoint non raggiungibile.")
+
+        creds = {"username": self.username, "password": self.password}
+        # 1. Try UniFi OS (UDM / UDM-Pro / UCG / UXG)
+        r_os = client.post(f"{base}/api/auth/login", json=creds)
+        if r_os.status_code == 200:
+            csrf = r_os.headers.get("x-csrf-token")
+            if csrf:
+                client.headers["x-csrf-token"] = csrf
+            return f"{base}/proxy/network/api/s/{site}"
+
+        # 2. Fallback to Classic UniFi Network Controller (port 8443)
+        if r_os.status_code in (404, 405):
+            r_classic = client.post(f"{base}/api/login", json=creds)
+            if r_classic.status_code == 200:
+                return f"{base}/api/s/{site}"
+            raise ValueError(f"Login UniFi Controller fallito ({r_classic.status_code}).")
+
+        raise ValueError(f"Login UniFi OS fallito ({r_os.status_code}).")
+
+    @staticmethod
+    def _pick_gateway(devices: list[dict[str, Any]]) -> dict[str, Any] | None:
+        if not devices:
+            return None
+        for dev in devices:
+            dtype = str(dev.get("type") or "").lower()
+            model = str(dev.get("model") or "").upper()
+            if dtype in {"udm", "ugw", "uxg"} or model.startswith(("UDM", "UCG", "UXG", "UGW", "USG")):
+                return dev
+        return devices[0]
+
+    def test_connection(self) -> dict[str, Any]:
+        self.validate_config()
+        with httpx.Client(verify=self.verify_ssl, timeout=15.0) as client:
+            prefix = self._login_and_prefix(client)
+            r_dev = client.get(f"{prefix}/stat/device")
+            r_dev.raise_for_status()
+            devices = r_dev.json().get("data", [])
+            gw = self._pick_gateway(devices) or {}
+            wan1 = gw.get("wan1") if isinstance(gw.get("wan1"), dict) else {}
+            model = gw.get("model") or gw.get("shortname")
+            return {
+                "identity": gw.get("name") or self.router.name,
+                "version": gw.get("version"),
+                "board_name": model,
+                "model": model,
+                "serial_number": gw.get("serial"),
+                "wan_ip": wan1.get("ip") or gw.get("ip"),
+            }
+
+    @staticmethod
+    def _normalize_unifi_sections(
+        sections: dict[str, list[dict[str, Any]]],
+        identity: str | None,
+        firmware_version: str | None,
+        model: str | None,
+    ) -> str:
+        lines: list[str] = ["# Ubiquiti UniFi API Configuration Snapshot"]
+        if identity:
+            lines.append(f"# Device: {identity}")
+        if model:
+            lines.append(f"# Model: {model}")
+        if firmware_version:
+            lines.append(f"# Firmware: {firmware_version}")
+
+        for sec_name, _ in UNIFI_CONFIG_ENDPOINTS:
+            rows = sections.get(sec_name) or []
+            norm_rows: list[str] = []
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                parts: list[str] = []
+                for k in sorted(row.keys()):
+                    if k.lower() in UNIFI_VOLATILE_FIELDS:
+                        continue
+                    v = row[k]
+                    if v is None or v == "":
+                        continue
+                    if isinstance(v, bool):
+                        parts.append(f"{k}={'yes' if v else 'no'}")
+                    else:
+                        parts.append(f"{k}={_format_rsc_value(str(v))}")
+                if parts:
+                    norm_rows.append(" ".join(parts))
+            if not norm_rows:
+                continue
+            if sec_name not in {"firewallrule", "routing"}:
+                norm_rows.sort()
+            lines.append("")
+            lines.append(f"[{sec_name}]")
+            for r in norm_rows:
+                lines.append(f"  {r}")
+        return "\n".join(lines).strip() + "\n"
+
+    def fetch_config_snapshot(self) -> MikrotikConfigSnapshot:
+        self.validate_config()
+        sections: dict[str, list[dict[str, Any]]] = {}
+        sections_read = 0
+        identity: str | None = None
+        firmware_version: str | None = None
+        model: str | None = None
+
+        with httpx.Client(verify=self.verify_ssl, timeout=20.0) as client:
+            prefix = self._login_and_prefix(client)
+            r_dev = client.get(f"{prefix}/stat/device")
+            if r_dev.status_code == 200:
+                gw = self._pick_gateway(r_dev.json().get("data", [])) or {}
+                identity = gw.get("name") or None
+                firmware_version = gw.get("version") or None
+                model = gw.get("model") or gw.get("shortname") or None
+
+            for sec_name, endpoint in UNIFI_CONFIG_ENDPOINTS:
+                try:
+                    resp = client.get(f"{prefix}/{endpoint}")
+                    if resp.status_code == 200:
+                        data = resp.json().get("data", [])
+                        if isinstance(data, list):
+                            sections[sec_name] = data
+                            sections_read += 1
+                except Exception:
+                    continue
+
+        config_text = self._normalize_unifi_sections(sections, identity, firmware_version, model)
+        return MikrotikConfigSnapshot(
+            identity=identity,
+            firmware_version=firmware_version,
+            board_name=model,
+            config_text=config_text,
+            config_hash=hash_config_text(config_text),
+            sections_read=sections_read,
+        )
+
+
+def get_router_config_reader(router: CustomerRouter) -> MikrotikConfigReader | UniFiConfigReader:
+    if router.vendor == "ubiquiti":
+        return UniFiConfigReader(router)
+    return MikrotikConfigReader(router)
+
+
 def save_local_backup_file(
     router_id: int,
     version: int,
@@ -685,7 +896,7 @@ def check_router_config(
     """Read live MikroTik configuration via API, compare against latest saved backup, and record drift/backup."""
     now = datetime.now(timezone.utc)
     try:
-        snapshot = MikrotikConfigReader(router).fetch_config_snapshot()
+        snapshot = get_router_config_reader(router).fetch_config_snapshot()
     except Exception as exc:
         router.last_check_at = now
         router.last_check_status = "error"
@@ -728,13 +939,14 @@ def check_router_config(
         .first()
     )
 
+    backup_format = "unifi_api_snapshot" if router.vendor == "ubiquiti" else "routeros_api_snapshot"
     if not latest_backup:
         backup = create_router_backup(
             db=db,
             router=router,
             config_text=snapshot.config_text,
             source="initial",
-            config_format="routeros_api_snapshot",
+            config_format=backup_format,
             firmware_version=snapshot.firmware_version,
             identity=snapshot.identity,
             notes="Backup iniziale automatico",
@@ -796,7 +1008,7 @@ def check_router_config(
             router=router,
             config_text=snapshot.config_text,
             source=trigger_type,
-            config_format="routeros_api_snapshot",
+            config_format=backup_format,
             firmware_version=snapshot.firmware_version,
             identity=snapshot.identity,
             notes=f"Auto-backup su cambio configurazione ({diff_summary})",
@@ -874,6 +1086,10 @@ def check_router_config(
     )
 
 
+def _is_pollable_router(router: CustomerRouter) -> bool:
+    return router.vendor == "mikrotik" or (router.vendor == "ubiquiti" and router.api_protocol == "unifi_api")
+
+
 def run_batch_router_checks(
     db: Session,
     routers: list[CustomerRouter],
@@ -882,7 +1098,7 @@ def run_batch_router_checks(
 ) -> RouterBatchCheckResult:
     batch = RouterBatchCheckResult()
     for router in routers:
-        if router.vendor != "mikrotik":
+        if not _is_pollable_router(router):
             continue
         res = check_router_config(
             db,
@@ -912,12 +1128,13 @@ def run_scheduled_router_checks() -> int:
         candidates = (
             db.query(CustomerRouter)
             .filter(
-                CustomerRouter.vendor == "mikrotik",
                 CustomerRouter.auto_check_enabled.is_(True),
             )
             .all()
         )
         for router in candidates:
+            if not _is_pollable_router(router):
+                continue
             if router.last_check_at is not None:
                 last_check = router.last_check_at
                 if last_check.tzinfo is None:
