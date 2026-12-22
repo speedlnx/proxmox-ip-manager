@@ -1,6 +1,7 @@
 import type {
   AuditLog,
   Client,
+  ClientServicesSummary,
   CloudflareDnsRecord,
   CustomerRouter,
   CustomerRouterPayload,
@@ -133,6 +134,7 @@ export const api = {
   },
   syncClients: () =>
     request<{ imported: number; updated: number; total: number }>('/api/clients/sync', { method: 'POST' }),
+  getClientServices: (clientId: number) => request<ClientServicesSummary>(`/api/clients/${clientId}/services`),
 
   // Service types
   listServiceTypes: () => request<ServiceType[]>('/api/service-types'),

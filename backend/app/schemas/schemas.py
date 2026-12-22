@@ -200,6 +200,29 @@ class ClientSyncResult(BaseModel):
     total: int = 0
 
 
+class ClientServiceItemOut(BaseModel):
+    id: str | int
+    title: str
+    subtitle: str | None = None
+    status: str | None = None
+    active: bool = True
+    meta: dict[str, str] = Field(default_factory=dict)
+
+
+class ClientServiceSectionOut(BaseModel):
+    key: str
+    label: str
+    icon: str
+    count: int
+    items: list[ClientServiceItemOut] = []
+
+
+class ClientServicesSummaryOut(BaseModel):
+    client: ClientOut
+    total_services: int
+    sections: list[ClientServiceSectionOut] = []
+
+
 class AuditLogOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

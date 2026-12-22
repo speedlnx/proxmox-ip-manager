@@ -171,6 +171,29 @@ export interface DnsChangeBatch {
   items: DnsChangeItem[];
 }
 
+export interface ClientServiceItem {
+  id: string | number;
+  title: string;
+  subtitle: string | null;
+  status: string | null;
+  active: boolean;
+  meta: Record<string, string>;
+}
+
+export interface ClientServiceSection {
+  key: string;
+  label: string;
+  icon: string;
+  count: number;
+  items: ClientServiceItem[];
+}
+
+export interface ClientServicesSummary {
+  client: Client;
+  total_services: number;
+  sections: ClientServiceSection[];
+}
+
 export type RouterVendor = 'mikrotik' | 'ubiquiti';
 export type RouterProtocol = 'routeros_api' | 'routeros_rest' | 'unifi_api' | 'ssh' | 'manual';
 

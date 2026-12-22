@@ -5,7 +5,8 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models import Client
-from app.schemas.schemas import ClientOut, ClientSyncResult
+from app.schemas.schemas import ClientOut, ClientServicesSummaryOut, ClientSyncResult
+from app.services.client_services_registry import collect_client_services
 from app.services.fattureincloud_service import FattureInCloudClient
 from app.services.settings_service import get_runtime_settings, log_audit
 
@@ -81,3 +82,17 @@ async def sync_fic_clients(db: Session = Depends(get_db)):
         f"Sync Fatture in Cloud: {imported} importati, {updated} aggiornati (totale {total}).",
     )
     return ClientSyncResult(imported=imported, updated=updated, total=total)
+
+
+@router.get("/{client_id}/services", response_model=ClientServicesSummaryOut)
+def get_client_services(client_id: int, db: Session = Depends(get_db)):
+    client = db.get(Client, client_id)
+    if not client:
+        raise HTTPException(status_code=404, detail="Cliente non trovato")
+    sections = collect_client_services(db, client_id)
+    total = sum(s.count for s in sections)
+    return ClientServicesSummaryOut(
+        client=ClientOut.model_validate(client),
+        total_services=total,
+        sections=sections,
+    )

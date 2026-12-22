@@ -1466,3 +1466,84 @@ def test_unifi_detect_info_and_config_snapshot():
         assert "[networkconf]" in snap.config_text
         assert "192.168.1.1/24" in snap.config_text
         assert "uptime" not in snap.config_text
+
+
+def test_client_services_endpoint_and_extensible_registry():
+    from app.database import SessionLocal
+    from app.models import (
+        CustomerRouter,
+        IspConfigDatabase,
+        IspConfigMailDomain,
+        IspConfigMailbox,
+        IspConfigServer,
+        IspConfigWebDomain,
+    )
+    from app.schemas.schemas import ClientServiceItemOut
+    from app.services.client_services_registry import CLIENT_SERVICE_PROVIDERS, ClientServiceProvider
+
+    with TestClient(app) as client:
+        with patch(
+            "app.routers.clients.FattureInCloudClient.list_clients",
+            new=AsyncMock(return_value=[FicClientInfo(fic_id=900, name="Cliente Servizi Srl")]),
+        ):
+            assert client.post("/api/clients/sync").status_code == 200
+        cid = client.get("/api/clients").json()[0]["id"]
+
+        with patch(
+            "app.routers.vms.ProxmoxClient.list_vms_and_containers",
+            new=AsyncMock(
+                return_value=[
+                    ProxmoxVmInfo(vmid=501, node="pve1", vm_type="qemu", name="vm-cl", status="running"),
+                    ProxmoxVmInfo(vmid=502, node="pve1", vm_type="lxc", name="lxc-cl", status="running"),
+                ]
+            ),
+        ):
+            assert client.post("/api/vms/sync").status_code == 200
+
+        vms = client.get("/api/vms?archived=false").json()
+        vm_q = next(v for v in vms if v["proxmox_vmid"] == 501)
+        vm_l = next(v for v in vms if v["proxmox_vmid"] == 502)
+        client.patch(f"/api/vms/{vm_q['id']}", json={"ownership_type": "client", "client_id": cid})
+        client.patch(f"/api/vms/{vm_l['id']}", json={"ownership_type": "client", "client_id": cid})
+
+        db = SessionLocal()
+        try:
+            srv = IspConfigServer(vm_id=vm_q["id"], api_url="https://isp.test:8080/remote/json.php")
+            db.add(srv)
+            db.flush()
+            db.add(IspConfigWebDomain(server_id=srv.id, isp_domain_id=1, domain="cliente.it", active=True, mapped_client_id=cid))
+            db.add(IspConfigDatabase(server_id=srv.id, isp_database_id=1, database_name="c_db", active=True, mapped_client_id=cid))
+            db.add(IspConfigMailDomain(server_id=srv.id, isp_mail_domain_id=1, domain="cliente.it", active=True, mapped_client_id=cid))
+            db.add(IspConfigMailbox(server_id=srv.id, isp_mailuser_id=1, email="info@cliente.it", domain="cliente.it", active=True))
+            db.add(CustomerRouter(name="Router Cliente", vendor="mikrotik", client_id=cid, management_host="10.0.0.1"))
+            db.commit()
+        finally:
+            db.close()
+
+        res = client.get(f"/api/clients/{cid}/services")
+        assert res.status_code == 200
+        data = res.json()
+        assert data["total_services"] == 6
+        by_key = {s["key"]: s for s in data["sections"]}
+        assert by_key["vms"]["count"] == 1
+        assert by_key["lxc"]["count"] == 1
+        assert by_key["web_domains"]["items"][0]["title"] == "cliente.it"
+        assert by_key["databases"]["items"][0]["title"] == "c_db"
+        assert by_key["mailboxes"]["items"][0]["title"] == "info@cliente.it"
+        assert by_key["routers"]["items"][0]["title"] == "Router Cliente"
+
+        # Verify extensibility: adding a custom provider automatically exposes a new section
+        custom = ClientServiceProvider(
+            key="custom_vpn",
+            label="VPN Dedicate",
+            icon="shield",
+            loader=lambda _db, _cid: [ClientServiceItemOut(id="v1", title="wg-cliente", status="Attiva")],
+        )
+        CLIENT_SERVICE_PROVIDERS.append(custom)
+        try:
+            res2 = client.get(f"/api/clients/{cid}/services")
+            assert res2.status_code == 200
+            assert res2.json()["total_services"] == 7
+            assert any(s["key"] == "custom_vpn" and s["count"] == 1 for s in res2.json()["sections"])
+        finally:
+            CLIENT_SERVICE_PROVIDERS.remove(custom)

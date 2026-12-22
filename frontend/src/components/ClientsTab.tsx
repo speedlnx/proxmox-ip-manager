@@ -1,7 +1,28 @@
 import React, { useState } from 'react';
-import { RefreshCw, Search, Users } from 'lucide-react';
+import {
+  Box,
+  Database,
+  Globe,
+  Layers,
+  Mail,
+  RefreshCw,
+  Router,
+  Search,
+  Server,
+  Users,
+  X,
+} from 'lucide-react';
 import { api } from '../api';
-import type { Client } from '../types';
+import type { Client, ClientServicesSummary } from '../types';
+
+const SECTION_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
+  server: Server,
+  box: Box,
+  globe: Globe,
+  database: Database,
+  mail: Mail,
+  router: Router,
+};
 
 interface ClientsTabProps {
   clients: Client[];
@@ -12,6 +33,23 @@ interface ClientsTabProps {
 export const ClientsTab: React.FC<ClientsTabProps> = ({ clients, onRefresh, onNotify }) => {
   const [search, setSearch] = useState('');
   const [syncing, setSyncing] = useState(false);
+  const [selectedClient, setSelectedClient] = useState<Client | null>(null);
+  const [servicesData, setServicesData] = useState<ClientServicesSummary | null>(null);
+  const [loadingServices, setLoadingServices] = useState(false);
+
+  const openClientServices = async (client: Client) => {
+    setSelectedClient(client);
+    setServicesData(null);
+    setLoadingServices(true);
+    try {
+      const data = await api.getClientServices(client.id);
+      setServicesData(data);
+    } catch (err) {
+      onNotify('error', err instanceof Error ? err.message : 'Errore caricamento servizi cliente');
+    } finally {
+      setLoadingServices(false);
+    }
+  };
 
   const filtered = clients.filter((c) => {
     if (!search.trim()) return true;
@@ -85,7 +123,15 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({ clients, onRefresh, onNo
               ) : (
                 filtered.map((c) => (
                   <tr key={c.id} className="hover:bg-slate-800/40">
-                    <td className="px-4 py-3 font-medium text-slate-100">{c.name}</td>
+                    <td className="px-4 py-3 font-medium text-slate-100">
+                      <button
+                        type="button"
+                        onClick={() => openClientServices(c)}
+                        className="text-left font-medium text-indigo-300 hover:text-indigo-200 hover:underline cursor-pointer"
+                      >
+                        {c.name}
+                      </button>
+                    </td>
                     <td className="px-4 py-3 font-mono text-xs text-slate-300">
                       <div>{c.vat_number || '-'}</div>
                       {c.tax_code && <div className="text-slate-500">{c.tax_code}</div>}
@@ -105,6 +151,100 @@ export const ClientsTab: React.FC<ClientsTabProps> = ({ clients, onRefresh, onNo
           </table>
         </div>
       </div>
+
+      {selectedClient && (
+        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-3xl w-full max-h-[88vh] flex flex-col shadow-2xl">
+            <div className="flex items-start justify-between px-6 py-4 border-b border-slate-800">
+              <div>
+                <h3 className="text-lg font-semibold text-white">{selectedClient.name}</h3>
+                <div className="text-xs text-slate-400 mt-0.5">
+                  {selectedClient.vat_number ? `P.IVA ${selectedClient.vat_number} · ` : ''}
+                  {selectedClient.email || 'Nessuna email'}
+                  {servicesData ? ` · ${servicesData.total_services} servizi attivi` : ''}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedClient(null)}
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-6 overflow-y-auto space-y-4">
+              {loadingServices ? (
+                <div className="text-sm text-slate-400 py-8 text-center">Caricamento servizi associati...</div>
+              ) : !servicesData ? (
+                <div className="text-sm text-rose-400 py-8 text-center">Impossibile caricare i servizi del cliente.</div>
+              ) : (
+                <>
+                  <div className="flex flex-wrap gap-2">
+                    {servicesData.sections.map((sec) => {
+                      const Icon = SECTION_ICONS[sec.icon] || Layers;
+                      return (
+                        <span
+                          key={sec.key}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-200"
+                        >
+                          <Icon className="w-3.5 h-3.5 text-indigo-400" />
+                          <span>{sec.label}:</span>
+                          <strong className="text-white">{sec.count}</strong>
+                        </span>
+                      );
+                    })}
+                  </div>
+
+                  {servicesData.sections.map((sec) => {
+                    const Icon = SECTION_ICONS[sec.icon] || Layers;
+                    return (
+                      <div key={sec.key} className="bg-slate-950 border border-slate-800 rounded-xl overflow-hidden">
+                        <div className="px-4 py-2.5 bg-slate-900/70 border-b border-slate-800 flex items-center justify-between">
+                          <span className="inline-flex items-center gap-2 text-sm font-semibold text-white">
+                            <Icon className="w-4 h-4 text-indigo-400" />
+                            {sec.label}
+                          </span>
+                          <span className="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">
+                            {sec.count}
+                          </span>
+                        </div>
+                        {sec.items.length === 0 ? (
+                          <div className="px-4 py-3 text-xs text-slate-500">Nessun elemento attivo associato.</div>
+                        ) : (
+                          <div className="divide-y divide-slate-800/70">
+                            {sec.items.map((item) => (
+                              <div key={`${sec.key}-${item.id}`} className="px-4 py-2.5 flex items-center justify-between gap-3">
+                                <div className="min-w-0">
+                                  <div className="text-sm font-medium text-slate-100 truncate">{item.title}</div>
+                                  {item.subtitle && (
+                                    <div className="text-xs text-slate-400 truncate">{item.subtitle}</div>
+                                  )}
+                                </div>
+                                {item.status && (
+                                  <span
+                                    className={`text-[11px] px-2 py-0.5 rounded-full border shrink-0 ${
+                                      item.active
+                                        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                        : 'bg-slate-800 text-slate-400 border-slate-700'
+                                    }`}
+                                  >
+                                    {item.status}
+                                  </span>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
